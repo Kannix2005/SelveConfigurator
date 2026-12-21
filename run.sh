@@ -2,4 +2,4 @@
 
 echo "Starting Selve Configurator"
 cd /app
-python run.py
+exec python3 run.py

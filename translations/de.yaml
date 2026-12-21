@@ -1,0 +1,10 @@
+configuration:
+  direct_access:
+    name: Direktzugriff ohne Anmeldung
+    description: >-
+      Zusätzlich auf dem unten eingestellten Netzwerk-Port antworten, ohne die
+      Anmeldung von Home Assistant. Jeder in deinem Netzwerk kann das Gateway dann
+      bedienen und umkonfigurieren. Nur einschalten, wenn du es brauchst; das Add-on
+      ist immer über die Seitenleiste von Home Assistant erreichbar.
+network:
+  8199/tcp: Weboberfläche ohne Anmeldung (antwortet nur, wenn „Direktzugriff ohne Anmeldung“ eingeschaltet ist)

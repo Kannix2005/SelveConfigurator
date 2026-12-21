@@ -1,0 +1,10 @@
+configuration:
+  direct_access:
+    name: Direct access without login
+    description: >-
+      Also answer on the network port configured below, without the Home Assistant
+      login. Anyone in your network can then operate and reconfigure the gateway.
+      Leave this off unless you need it; the add-on is always available in the
+      Home Assistant sidebar.
+network:
+  8199/tcp: Web interface without login (only answers when "Direct access without login" is on)

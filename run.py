@@ -1,1176 +1,373 @@
+"""Selve Configurator backend.
+
+Serves the web UI and forwards its calls to the services of the Home Assistant
+integration "Selve NG" (domain ``selve``). It holds no gateway logic of its own:
+the integration talks to the gateway, the UI knows the protocol's meaning.
+"""
 import asyncio
+import ipaddress
+import json
 import logging
 import os
-import json
-import threading
-import concurrent.futures
-from flask import Flask, jsonify, request, send_from_directory
-from flask_cors import CORS
-import aiohttp
+import time
+from collections import deque
+from pathlib import Path
+from urllib.parse import urlsplit
 
-logging.basicConfig(level=logging.INFO)
-_LOGGER = logging.getLogger(__name__)
-_LOGGER.setLevel(logging.INFO)
+from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
-app = Flask(__name__, static_folder="./frontend", static_url_path="")
-CORS(app, resources={r"/api/*": {"origins": "*"}})
+_LOGGER = logging.getLogger("selve_configurator")
 
-# Dedicated thread pool for async operations
-_executor = concurrent.futures.ThreadPoolExecutor(max_workers=10, thread_name_prefix="ha_async_")
+ROOT = Path(__file__).parent
+PORT = 8199
+# Home Assistant's ingress proxy; the only peer allowed unless direct access is on.
+INGRESS_PROXY = "172.30.32.2"
+OPTIONS_FILE = Path("/data/options.json")
+CALL_TIMEOUT = 45
+# A restart only answers once the gateway is back.
+SLOW_CALLS = {"reset": 90, "factory_reset_gateway": 120}
+LOG_SIZE = 500
+MAX_BODY = 64 * 1024
+# Names of this server that no public DNS entry can have. With direct access a foreign
+# website could otherwise point its own name at this address and act as the user.
+LOCAL_SUFFIXES = (".local", ".home.arpa", ".internal")
 
-def _run_async(coro):
-    """Run an async coroutine in a dedicated thread with its own event loop."""
-    def _run():
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            return loop.run_until_complete(coro)
-        finally:
-            loop.close()
-    
-    future = _executor.submit(_run)
-    return future.result(timeout=60)
-
-SUPERVISOR_API_URL = "http://supervisor/core"
-HA_DOMAIN = "selve"
-# Enable HA_TEST_MODE=1 to allow overriding HA URL/token via headers or query params for local testing.
-HA_TEST_MODE = os.environ.get("HA_TEST_MODE", "0") == "1"
-TEST_ENV_PATH = os.environ.get("HA_TEST_ENV", "test.env")
-_TEST_ENV_CACHE = None
-
-
-class HAServiceClient:
-    def __init__(self, base_url: str, token: str):
-        self.base_url = base_url.rstrip("/")
-        self.token = token
-
-    async def call_service(self, domain: str, service: str, data: dict | None = None, return_response: bool = True):
-        data = data or {}
-        headers = {
-            "Authorization": f"Bearer {self.token}",
-            "Content-Type": "application/json",
-        }
-        url = f"{self.base_url}/api/services/{domain}/{service}"
-        if return_response:
-            url += "?return_response"
-        _LOGGER.debug("Calling HA service: %s with data: %s", url, data)
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, headers=headers, json=data) as resp:
-                _LOGGER.debug("HA response status: %s", resp.status)
-                if resp.status == 401:
-                    raise RuntimeError("Home Assistant auth failed - check SUPERVISOR_TOKEN")
-                if resp.status >= 400:
-                    text = await resp.text()
-                    raise RuntimeError(f"Home Assistant service call failed: {resp.status} - {text}")
-                try:
-                    result = await resp.json()
-                    # For return_response services, the response is in service_response
-                    if isinstance(result, dict) and "service_response" in result:
-                        return result["service_response"]
-                    if isinstance(result, dict) and "response" in result:
-                        return result["response"]
-                    return result
-                except Exception:
-                    return {"state": True}
+# Services of the integration the UI may call. Not listed on purpose:
+# firmware_update / firmware_get_version (no such gateway methods),
+# command_result (sent by the gateway on its own, cannot be queried),
+# device_set_value / _target_value / _state (only change the integration's cache)
+# and get_temperature (not in the specification).
+SERVICES = frozenset("""
+ping_gateway gateway_state get_gateway_firmware_version get_gateway_serial get_gateway_spec
+reset factory_reset_gateway set_led get_led update_all_devices set_forward get_forward
+set_events get_events get_duty get_rf set_duty set_rf
+device_scan_start device_scan_stop device_scan_result device_save device_get_ids
+device_get_info device_get_values device_set_function device_set_label device_set_type
+device_delete device_write_manual device_update_values
+device_move_up device_move_down device_move_pos1 device_move_pos2 device_move_pos
+device_move_stop device_move_step_up device_move_step_down device_save_pos1 device_save_pos2
+group_read group_write group_get_ids group_delete group_move_up group_move_down group_stop
+iveo_set_repeater iveo_get_repeater iveo_set_label iveo_set_type iveo_get_type iveo_get_ids
+iveo_factory_reset iveo_teach iveo_learn iveo_command_manual iveo_command_automatic
+iveo_command_result
+sensor_teach_start sensor_teach_stop sensor_teach_result sensor_get_ids sensor_get_info
+sensor_get_values sensor_set_label sensor_delete sensor_write_manual sensor_update_values
+sender_teach_start sender_teach_stop sender_teach_result sender_get_ids sender_get_info
+sender_get_values sender_set_label sender_delete sender_write_manual sender_update_values
+sensim_get_ids sensim_get_config sensim_set_config sensim_get_values sensim_set_values
+sensim_set_label sensim_drive sensim_store sensim_delete sensim_factory sensim_get_test
+sensim_set_test
+""".split())
+# Registered without a response in the integration; asking for one is rejected.
+NO_RESPONSE = frozenset({"update_all_devices"})
 
 
-def _load_test_env() -> dict:
-    global _TEST_ENV_CACHE
-    if _TEST_ENV_CACHE is not None:
-        return _TEST_ENV_CACHE
-    env = {}
-    if HA_TEST_MODE and TEST_ENV_PATH and os.path.exists(TEST_ENV_PATH):
-        try:
-            with open(TEST_ENV_PATH, "r", encoding="utf-8") as f:
-                for line in f:
-                    raw = line.strip()
-                    if not raw or raw.startswith("#"):
-                        continue
-                    if "=" in raw:
-                        k, v = raw.split("=", 1)
-                        env[k.strip()] = v.strip()
-        except Exception as exc:
-            _LOGGER.warning("Failed to read test env file %s: %s", TEST_ENV_PATH, exc)
-    _TEST_ENV_CACHE = env
-    return env
+class Backend:
+    """Configuration and state of one running configurator."""
+
+    def __init__(self, ha_url: str, ha_token: str, supervised: bool, direct_access: bool, frontend: Path):
+        self.ha_url, self.ha_token = ha_url.rstrip("/"), ha_token
+        # Without a Supervisor (development) there is no ingress proxy to restrict to.
+        self.supervised = supervised
+        self.direct_access = direct_access
+        self.frontend = frontend
+        self.version = _version()
+        self.session: ClientSession | None = None
+        self.log: deque = deque(maxlen=LOG_SIZE)
+        self.seq = 0
+        self.events_connected = False
 
 
-def _get_base_ws_url() -> str:
-    env = _load_test_env() if HA_TEST_MODE else {}
-    return os.environ.get("HA_URL") or env.get("HA_URL") or os.environ.get("HA_WS_URL") or env.get("HA_WS_URL") or SUPERVISOR_API_URL
+BACKEND = web.AppKey("backend", Backend)
 
 
-def _get_token() -> str:
-    env = _load_test_env() if HA_TEST_MODE else {}
-    tok = os.environ.get("SUPERVISOR_TOKEN") or os.environ.get("HA_TOKEN") or env.get("HA_TOKEN")
-    if not tok:
-        _LOGGER.error("SUPERVISOR_TOKEN not found in environment!")
-        raise RuntimeError("SUPERVISOR_TOKEN/HA_TOKEN not set; cannot call Home Assistant core API")
-    return tok
+class CallError(Exception):
+    """A call that did not do what was asked; ``kind`` tells the UI why."""
+
+    def __init__(self, status: int, kind: str, message: str):
+        super().__init__(message)
+        self.status, self.kind, self.message = status, kind, message
+
+    def as_dict(self) -> dict:
+        return {"ok": False, "kind": self.kind, "error": self.message}
 
 
-_ha_client = None
+def _message(body: str) -> str:
+    """The reason Home Assistant gives, empty if it gives none."""
+    try:
+        return str(json.loads(body)["message"])
+    except (ValueError, KeyError, TypeError):
+        return ""
 
-# XML Log storage for the XML log viewer 
-_xml_log = []
-_xml_log_max = 200
 
-DEV_TYPE_MAP = {
-    0: "UNKNOWN", 1: "SHUTTER", 2: "BLIND", 3: "AWNING",
-    4: "SWITCH", 5: "DIMMER", 6: "NIGHT_LIGHT", 7: "DRAWN_LIGHT",
-    8: "HEATING", 9: "COOLING", 10: "SWITCHDAY", 11: "GATEWAY",
-}
+async def call_service(app: Backend, service: str, data: dict | None) -> dict:
+    """Call selve.<service> and return its response, or raise CallError."""
+    if service not in SERVICES:
+        raise CallError(404, "unknown_service", f"Unknown service: {service}")
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise CallError(400, "invalid", "The data of a call has to be a JSON object")
+    url = f"{app.ha_url}/api/services/selve/{service}"
+    if service not in NO_RESPONSE:
+        url += "?return_response"
+    started = time.monotonic()
+    try:
+        result = await _post(app, service, url, data)
+    except CallError as err:
+        _record(app, "call", service, data, started, error=err)
+        raise
+    _record(app, "call", service, data, started, result=result)
+    return result
 
-def _log_xml_call(domain, service, data, response):
-    import datetime
-    entry = {
-        "timestamp": datetime.datetime.now().isoformat(),
-        "direction": "REQUEST",
-        "method": f"{domain}.{service}",
+
+async def _post(app, service: str, url: str, data: dict) -> dict:
+    headers = {"Authorization": f"Bearer {app.ha_token}"}
+    timeout = ClientTimeout(total=SLOW_CALLS.get(service, CALL_TIMEOUT))
+    try:
+        async with app.session.post(url, json=data, headers=headers, timeout=timeout) as resp:
+            status, body = resp.status, await resp.text()
+    except (ClientError, asyncio.TimeoutError) as err:
+        raise CallError(502, "unreachable", f"Home Assistant did not answer: {err or type(err).__name__}") from err
+    if status in (401, 403):
+        raise CallError(502, "auth", "Home Assistant rejected the add-on's access token")
+    if status in (502, 503, 504):
+        raise CallError(502, "unreachable", f"Home Assistant is not available (HTTP {status})")
+    if status == 400:
+        message = _message(body)
+        # Without a reason it is an unknown service or data of the wrong shape.
+        if not message and not await _service_exists(app, service):
+            raise CallError(502, "integration", f"Home Assistant has no service selve.{service}")
+        raise CallError(400, "invalid", message)
+    if status >= 400:
+        raise CallError(502, "gateway", _message(body))
+    if service in NO_RESPONSE:
+        return {}
+    try:
+        result = json.loads(body)["service_response"]
+    except (ValueError, KeyError, TypeError):
+        result = None
+    if not isinstance(result, dict):
+        raise CallError(502, "gateway", "Home Assistant sent no readable answer")
+    # The integration reports what the gateway refused or did not answer as False or None.
+    if ("state" in result and (result["state"] is False or result["state"] is None)) or result.get("version") is False:
+        raise CallError(502, "refused", "The gateway did not carry out the command")
+    return result
+
+
+async def _service_exists(app, service: str) -> bool:
+    """Whether Home Assistant knows selve.<service>; True if that cannot be found out."""
+    try:
+        async with app.session.get(f"{app.ha_url}/api/services",
+                                   headers={"Authorization": f"Bearer {app.ha_token}"}) as resp:
+            domains = await resp.json()
+        return any(d["domain"] == "selve" and service in d["services"] for d in domains)
+    except (ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError):
+        return True
+
+
+def _record(app, kind, name, data, started=None, result=None, error=None) -> None:
+    app.seq += 1
+    app.log.append({
+        "seq": app.seq,
+        "time": time.time(),
+        "kind": kind,
+        "name": name,
         "data": data,
-        "response": response,
-    }
-    _xml_log.append(entry)
-    if len(_xml_log) > _xml_log_max:
-        _xml_log.pop(0)
-
-def _get_ha_client() -> HAServiceClient:
-    global _ha_client
-    if _ha_client is None:
-        url = _get_base_ws_url()
-        token = _get_token()
-        _LOGGER.info("Initializing HA client with URL: %s, token present: %s", url, bool(token))
-        _ha_client = HAServiceClient(url, token)
-    return _ha_client
+        "ms": None if started is None else round((time.monotonic() - started) * 1000),
+        "ok": error is None,
+        "result": result,
+        "error": None if error is None else error.message,
+    })
 
 
-def _get_client_for_request() -> HAServiceClient:
-    if not HA_TEST_MODE:
-        return _get_ha_client()
-    override_url = None
-    override_token = None
-    if request:
-        override_url = request.headers.get("X-HA-URL") or request.args.get("ha_url")
-        override_token = request.headers.get("X-HA-TOKEN") or request.args.get("ha_token")
-    url = override_url or _get_base_ws_url()
-    token = override_token or _get_token()
-    return HAServiceClient(url, token)
+# --- HTTP handlers -------------------------------------------------------------
 
-
-def ha_call(domain: str, service: str, data: dict | None = None):
-    """Call HA service using dedicated thread pool with fresh event loops."""
+async def _json_body(request: web.Request):
+    if not request.can_read_body:
+        return None
     try:
-        client = _get_client_for_request()
-        result = _run_async(client.call_service(domain, service, data, return_response=True))
-        # Log for XML viewer
-        try:
-            _log_xml_call(domain, service, data, result)
-        except Exception:
-            pass
-        return result
-    except Exception as ex:
-        _LOGGER.exception("HA service call failed: %s.%s - %s", domain, service, ex)
-        try:
-            _log_xml_call(domain, service, data, {"error": str(ex)})
-        except Exception:
-            pass
-        return {"error": str(ex)}
+        return await request.json()
+    except (ValueError, RecursionError) as err:
+        raise web.HTTPBadRequest(text="Invalid JSON") from err
 
 
-def ha_call_many(calls):
-    """Run multiple (domain, service, data) calls in parallel via asyncio.gather."""
-    async def _run_all():
-        client = _get_client_for_request()
-        coros = [client.call_service(d, s, p, return_response=True) for d, s, p in calls]
-        return await asyncio.gather(*coros, return_exceptions=True)
-
-    def _run():
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            return loop.run_until_complete(_run_all())
-        finally:
-            loop.close()
-
+async def handle_call(request: web.Request) -> web.Response:
     try:
-        results = _executor.submit(_run).result(timeout=60)
-    except Exception as ex:
-        _LOGGER.exception("ha_call_many failed: %s", ex)
-        return [{} for _ in calls]
-    return [r if not isinstance(r, Exception) else {} for r in results]
-
-
-# -------------------- Debug endpoint --------------------
-@app.route("/api/debug/env", methods=["GET"])
-def debug_env():
-    """Debug endpoint to check environment variables."""
-    supervisor_token = os.environ.get("SUPERVISOR_TOKEN", "NOT_SET")
-    ha_token = os.environ.get("HA_TOKEN", "NOT_SET")
-    # Mask tokens for security
-    def mask(t):
-        if t == "NOT_SET" or not t:
-            return "NOT_SET"
-        return t[:10] + "..." + t[-10:] if len(t) > 20 else t[:5] + "..."
-    return jsonify({
-        "SUPERVISOR_TOKEN_set": supervisor_token != "NOT_SET",
-        "SUPERVISOR_TOKEN_masked": mask(supervisor_token),
-        "HA_TOKEN_set": ha_token != "NOT_SET",
-        "HA_TOKEN_masked": mask(ha_token),
-        "HA_TEST_MODE": HA_TEST_MODE,
-        "SUPERVISOR_API_URL": SUPERVISOR_API_URL,
-        "computed_url": _get_base_ws_url(),
-        "all_env_keys": list(os.environ.keys()),
-    })
-
-# -------------------- Gateway endpoints --------------------
-@app.route("/api/gatewayData", methods=["GET"])
-def gateway_data():
-    version = ha_call(HA_DOMAIN, "get_gateway_firmware_version") or {}
-    serial = ha_call(HA_DOMAIN, "get_gateway_serial") or {}
-    spec = ha_call(HA_DOMAIN, "get_gateway_spec") or {}
-    events = ha_call(HA_DOMAIN, "get_events") or {}
-    forward = ha_call(HA_DOMAIN, "get_forward") or {}
-    led = ha_call(HA_DOMAIN, "get_led") or {}
-    duty = ha_call(HA_DOMAIN, "get_duty") or {}
-    rf = ha_call(HA_DOMAIN, "get_rf") or {}
-    return jsonify({
-        "version": version.get("version"),
-        "serial": serial.get("state"),
-        "spec": spec.get("state"),
-        "events": events,
-        "forwarding": forward.get("forwarding"),
-        "led": led.get("state"),
-        "duty": duty,
-        "rf": rf,
-    })
-
-
-@app.route("/api/gateway/led", methods=["GET", "POST"])
-def gateway_led():
-    if request.method == "GET":
-        resp = ha_call(HA_DOMAIN, "get_led")
-        state_val = resp.get("state") if isinstance(resp, dict) else None
-        return jsonify({"state": state_val, "ledState": bool(state_val)})
-    body = request.get_json(force=True) or {}
-    # Accept both 'state' and 'ledState' from frontend
-    state = bool(body.get("state", body.get("ledState", True)))
-    resp = ha_call(HA_DOMAIN, "set_led", {"state": state})
-    state_val = resp.get("state") if isinstance(resp, dict) else state
-    return jsonify({"state": state_val, "ledState": bool(state_val)})
-
-
-@app.route("/api/gateway/events", methods=["GET", "POST"])
-def gateway_events():
-    if request.method == "GET":
-        resp = ha_call(HA_DOMAIN, "get_events")
-        return jsonify(resp or {})
-    body = request.get_json(force=True) or {}
-    payload = {
-        "event_device": bool(body.get("device", True)),
-        "event_sensor": bool(body.get("sensor", False)),
-        "event_sender": bool(body.get("sender", False)),
-        "event_logging": bool(body.get("log", True)),
-        "event_duty": bool(body.get("duty", True)),
-    }
-    resp = ha_call(HA_DOMAIN, "set_events", payload)
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/gateway/reset", methods=["POST"])
-def gateway_reset():
-    resp = ha_call(HA_DOMAIN, "reset")
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/gateway/factoryReset", methods=["POST"])
-def gateway_factory_reset():
-    resp = ha_call(HA_DOMAIN, "factory_reset_gateway")
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/gateway/duty", methods=["GET"])  
-def gateway_duty():
-    resp = ha_call(HA_DOMAIN, "get_duty")
-    return jsonify(resp or {})
-
-
-@app.route("/api/gateway/rf", methods=["GET"])  
-def gateway_rf():
-    resp = ha_call(HA_DOMAIN, "get_rf")
-    return jsonify(resp or {})
-
-
-# -------------------- Device endpoints --------------------
-
-def _device_ids():
-    resp = ha_call(HA_DOMAIN, "device_get_ids")
-    if isinstance(resp, dict) and "state" in resp:
-        return resp.get("state") or []
-    return []
-
-
-@app.route("/api/devices", methods=["GET"])
-def devices_list():
-    commeo_ids = _device_ids()
-    iveo_ids_resp = ha_call(HA_DOMAIN, "iveo_get_ids") or {}
-    iveo_ids = iveo_ids_resp.get("ids", []) if isinstance(iveo_ids_resp, dict) else []
-
-    # Build all info/values calls in one parallel batch
-    calls = []
-    for did in commeo_ids:
-        calls.append((HA_DOMAIN, "device_get_info", {"id": int(did)}))
-        calls.append((HA_DOMAIN, "device_get_values", {"id": int(did)}))
-    for iid in iveo_ids:
-        calls.append((HA_DOMAIN, "iveo_get_type", {"id": int(iid)}))
-
-    results = ha_call_many(calls) if calls else []
-
-    rows = []
-    idx = 0
-    for did in commeo_ids:
-        info_resp = results[idx] if idx < len(results) else {}
-        vals = results[idx + 1] if idx + 1 < len(results) else {}
-        idx += 2
-        dev_type_raw = info_resp.get("deviceType") or info_resp.get("type") or 0
-        rows.append({
-            "id": int(did),
-            "type": DEV_TYPE_MAP.get(int(dev_type_raw), f"TYPE_{dev_type_raw}"),
-            "typeId": dev_type_raw,
-            "deviceType": DEV_TYPE_MAP.get(int(dev_type_raw), f"TYPE_{dev_type_raw}"),
-            "name": info_resp.get("name") or info_resp.get("label") or f"Device-{did}",
-            "info": vals if isinstance(vals, dict) else {},
-            "rawInfo": info_resp,
-            "communicationType": "COMMEO",
-        })
-    for iid in iveo_ids:
-        info_resp = results[idx] if idx < len(results) else {}
-        idx += 1
-        dev_type_raw = info_resp.get("device_type") or info_resp.get("deviceType") or info_resp.get("type") or 0
-        rows.append({
-            "id": int(iid),
-            "type": DEV_TYPE_MAP.get(int(dev_type_raw), f"TYPE_{dev_type_raw}"),
-            "typeId": dev_type_raw,
-            "deviceType": DEV_TYPE_MAP.get(int(dev_type_raw), f"TYPE_{dev_type_raw}"),
-            "name": info_resp.get("name") or info_resp.get("label") or f"Iveo-{iid}",
-            "info": {"activity": info_resp.get("activity")},
-            "rawInfo": info_resp,
-            "communicationType": "IVEO",
-        })
-
-    return jsonify(rows)
-
-
-@app.route("/api/devices/<int:did>", methods=["GET"]) 
-def device_update(did: int):
-    vals = ha_call(HA_DOMAIN, "device_update_values", {"id": did})
-    return jsonify(vals or {"state": True})
-
-
-@app.route("/api/devices/<int:did>/info", methods=["GET"]) 
-def device_info(did: int):
-    resp = ha_call(HA_DOMAIN, "device_get_info", {"id": did})
-    return jsonify(resp or {})
-
-
-@app.route("/api/devices/<int:did>/values", methods=["GET"]) 
-def device_values(did: int):
-    resp = ha_call(HA_DOMAIN, "device_get_values", {"id": did})
-    return jsonify(resp or {})
-
-
-@app.route("/api/devices/rename/<int:did>", methods=["PUT"]) 
-def device_rename(did: int):
-    body = request.get_json(force=True) or {}
-    name = body.get("name", f"Device-{did}")
-    resp = ha_call(HA_DOMAIN, "device_set_label", {"id": did, "label": name})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/devices/delete/<int:did>", methods=["DELETE"]) 
-def device_delete(did: int):
-    resp = ha_call(HA_DOMAIN, "device_delete", {"id": did})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/devices/setValue/<int:did>", methods=["POST"]) 
-def device_set_value(did: int):
-    body = request.get_json(force=True) or {}
-    value = int(body.get("value", 0))
-    resp = ha_call(HA_DOMAIN, "device_set_value", {"id": did, "value": value, "type": "DEVICE"})
-    return jsonify(resp or {"state": True})
-
-
-# Movement controls
-
-def _device_move_service_map(action: str) -> str:
-    return {
-        "up": "device_move_up",
-        "down": "device_move_down",
-        "stop": "device_move_stop",
-        "pos1": "device_move_pos1",
-        "pos2": "device_move_pos2",
-        "pos": "device_move_pos",
-        "stepUp": "device_move_step_up",
-        "stepDown": "device_move_step_down",
-    }[action]
-
-
-def _device_move(did: int, action: str, extra: dict | None = None):
-    payload = {"id": did, "type": "DEVICE", "command": "MANUAL"}
-    if extra:
-        payload.update(extra)
-    svc = _device_move_service_map(action)
-    resp = ha_call(HA_DOMAIN, svc, payload)
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/devices/<int:did>/moveUp", methods=["POST"]) 
-def device_move_up(did: int):
-    return _device_move(did, "up")
-
-
-@app.route("/api/devices/<int:did>/moveDown", methods=["POST"]) 
-def device_move_down(did: int):
-    return _device_move(did, "down")
-
-
-@app.route("/api/devices/<int:did>/stop", methods=["POST"]) 
-def device_move_stop(did: int):
-    return _device_move(did, "stop")
-
-
-@app.route("/api/devices/<int:did>/moveUpForced", methods=["POST"])
-def device_move_up_forced(did: int):
-    return _device_move(did, "up", {"command": "FORCED"})
-
-
-@app.route("/api/devices/<int:did>/moveDownForced", methods=["POST"])
-def device_move_down_forced(did: int):
-    return _device_move(did, "down", {"command": "FORCED"})
-
-
-@app.route("/api/devices/<int:did>/stopForced", methods=["POST"])
-def device_move_stop_forced(did: int):
-    return _device_move(did, "stop", {"command": "FORCED"})
-
-
-@app.route("/api/devices/<int:did>/movePos1", methods=["POST"]) 
-def device_move_pos1(did: int):
-    return _device_move(did, "pos1")
-
-
-@app.route("/api/devices/<int:did>/movePos2", methods=["POST"]) 
-def device_move_pos2(did: int):
-    return _device_move(did, "pos2")
-
-
-@app.route("/api/devices/<int:did>/stepUp", methods=["POST"]) 
-def device_step_up(did: int):
-    body = request.get_json(force=True) or {}
-    deg = int(body.get("degrees", 45))
-    return _device_move(did, "stepUp", {"degrees": deg})
-
-
-@app.route("/api/devices/<int:did>/stepDown", methods=["POST"]) 
-def device_step_down(did: int):
-    body = request.get_json(force=True) or {}
-    deg = int(body.get("degrees", 45))
-    return _device_move(did, "stepDown", {"degrees": deg})
-
-
-@app.route("/api/devices/updateAll", methods=["POST"]) 
-def devices_update_all():
-    resp = ha_call(HA_DOMAIN, "update_all_devices")
-    return jsonify(resp or {"state": True})
-
-
-# -------------------- Group endpoints --------------------
-@app.route("/api/groups", methods=["GET"]) 
-def groups_list():
-    ids = ha_call(HA_DOMAIN, "group_get_ids") or {}
-    id_list = ids.get("ids", []) if isinstance(ids, dict) else []
-    rows = []
-    for gid in id_list:
-        info = ha_call(HA_DOMAIN, "group_read", {"id": int(gid)}) or {}
-        rows.append({
-            "id": int(gid),
-            "name": info.get("name", f"Group-{gid}"),
-            "device_ids": info.get("mask", []),
-        })
-    return jsonify(rows)
-
-
-@app.route("/api/groups", methods=["POST"])
-def group_create():
-    body = request.get_json(force=True) or {}
-    name = body.get("name", "Group")
-    device_ids = body.get("device_ids", [])
-    existing_resp = ha_call(HA_DOMAIN, "group_get_ids") or {}
-    existing_ids = set(int(x) for x in (existing_resp.get("ids", []) or []))
-    new_id = None
-    for slot in range(16):
-        if slot not in existing_ids:
-            new_id = slot
-            break
-    if new_id is None:
-        return jsonify({"error": "No free group slots (max 16)"}), 400
-    ids_text = ",".join(str(x) for x in device_ids)
-    resp = ha_call(HA_DOMAIN, "group_write", {"id": new_id, "ids": ids_text, "name": name})
-    return jsonify(resp or {"state": True, "id": new_id})
-
-
-@app.route("/api/groups/<int:gid>", methods=["GET"])
-def group_get(gid: int):
-    info = ha_call(HA_DOMAIN, "group_read", {"id": gid}) or {}
-    return jsonify(info)
-
-
-@app.route("/api/groups/<int:gid>", methods=["PUT"]) 
-def group_write(gid: int):
-    body = request.get_json(force=True) or {}
-    name = body.get("name", str(gid))
-    device_ids = body.get("device_ids", [])
-    ids_text = ",".join(str(x) for x in device_ids)
-    resp = ha_call(HA_DOMAIN, "group_write", {"id": gid, "ids": ids_text, "name": name})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/groups/<int:gid>", methods=["DELETE"]) 
-def group_delete(gid: int):
-    resp = ha_call(HA_DOMAIN, "group_delete", {"id": gid})
-    return jsonify(resp or {"state": True})
-
-
-def _group_move(gid: int, svc: str):
-    resp = ha_call(HA_DOMAIN, svc, {"id": gid, "command": "MANUAL"})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/groups/<int:gid>/moveUp", methods=["POST"]) 
-def group_move_up(gid: int):
-    return _group_move(gid, "group_move_up")
-
-
-@app.route("/api/groups/<int:gid>/moveDown", methods=["POST"]) 
-def group_move_down(gid: int):
-    return _group_move(gid, "group_move_down")
-
-
-@app.route("/api/groups/<int:gid>/stop", methods=["POST"]) 
-def group_stop(gid: int):
-    return _group_move(gid, "group_stop")
-
-
-# -------------------- Iveo endpoints --------------------
-@app.route("/api/iveo/<int:did>/setType", methods=["POST"]) 
-def iveo_set_type(did: int):
-    body = request.get_json(force=True) or {}
-    type_label = body.get("type", "UNKNOWN")
-    activity = int(body.get("activity", 1))
-    resp = ha_call(HA_DOMAIN, "iveo_set_type", {"id": did, "activity": activity, "type": type_label})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/iveo/<int:did>/learn", methods=["POST"]) 
-def iveo_learn(did: int):
-    resp = ha_call(HA_DOMAIN, "iveo_learn", {"id": did})
-    return jsonify(resp or {"state": True})
-
-
-def _iveo_cmd_map(cmd: int) -> str:
-    return {
-        0: "STOP",
-        1: "UP",
-        2: "DOWN",
-        3: "POS1",
-        4: "POS2",
-    }.get(cmd, "STOP")
-
-
-@app.route("/api/iveo/<int:did>/commandManual", methods=["POST"]) 
-def iveo_command_manual(did: int):
-    body = request.get_json(force=True) or {}
-    cmd = int(body.get("commandType", 0))
-    resp = ha_call(HA_DOMAIN, "iveo_command_manual", {"id": did, "command": _iveo_cmd_map(cmd)})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/iveo/<int:did>/commandAutomatic", methods=["POST"]) 
-def iveo_command_automatic(did: int):
-    body = request.get_json(force=True) or {}
-    cmd = int(body.get("commandType", 0))
-    resp = ha_call(HA_DOMAIN, "iveo_command_automatic", {"id": did, "command": _iveo_cmd_map(cmd)})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/iveo/setRepeater", methods=["POST"]) 
-def iveo_set_repeater():
-    body = request.get_json(force=True) or {}
-    level = int(body.get("level", 0))
-    conf = "NONE" if level == 0 else ("SINGLEREPEAT" if level == 1 else "MULTIREPEAT")
-    resp = ha_call(HA_DOMAIN, "iveo_set_repeater", {"config": conf})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/iveo/getRepeater", methods=["GET"]) 
-def iveo_get_repeater():
-    resp = ha_call(HA_DOMAIN, "iveo_get_repeater") or {}
-    return jsonify({"repeater_state": resp.get("repeater_state")})
-
-
-@app.route("/api/iveo", methods=["GET"])
-def iveo_list():
-    ids = ha_call(HA_DOMAIN, "iveo_get_ids") or {}
-    id_list = ids.get("ids", []) if isinstance(ids, dict) else []
-    rows = []
-    for iid in id_list:
-        info = ha_call(HA_DOMAIN, "iveo_get_type", {"id": int(iid)}) or {}
-        type_raw = info.get("device_type", 0)
+        result = await call_service(request.app[BACKEND], request.match_info["service"], await _json_body(request))
+    except CallError as err:
+        return web.json_response(err.as_dict(), status=err.status)
+    return web.json_response({"ok": True, "result": result})
+
+
+async def handle_batch(request: web.Request) -> web.Response:
+    """Several calls at once; each entry answers for itself."""
+    calls = await _json_body(request)
+    if not isinstance(calls, list) or len(calls) > 200:
+        raise web.HTTPBadRequest(text="Expected a list of calls")
+
+    async def one(entry):
         try:
-            type_str = DEV_TYPE_MAP.get(int(type_raw), f"TYPE_{type_raw}")
-        except (TypeError, ValueError):
-            type_str = str(type_raw) if type_raw else "UNKNOWN"
-        rows.append({
-            "id": int(iid),
-            "type": type_str,
-            "name": info.get("name", f"Iveo-{iid}"),
-        })
-    return jsonify(rows)
+            if not isinstance(entry, dict):
+                raise CallError(400, "invalid", "A call has to be a JSON object")
+            return {"ok": True, "result": await call_service(
+                request.app[BACKEND], str(entry.get("service")), entry.get("data"))}
+        except CallError as err:
+            return err.as_dict()
+
+    return web.json_response(await asyncio.gather(*(one(c) for c in calls)))
 
 
-@app.route("/api/iveo/<int:iid>/type", methods=["GET"])
-def iveo_get_type(iid: int):
-    resp = ha_call(HA_DOMAIN, "iveo_get_type", {"id": iid}) or {}
-    return jsonify(resp)
-
-
-@app.route("/api/iveo/<int:iid>/setLabel", methods=["PUT"])
-def iveo_set_label(iid: int):
-    body = request.get_json(force=True) or {}
-    label = body.get("label", f"Iveo-{iid}")
-    resp = ha_call(HA_DOMAIN, "iveo_set_label", {"id": iid, "label": label})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/iveo/<int:did>/factoryReset", methods=["POST"])
-def iveo_factory_reset(did: int):
-    resp = ha_call(HA_DOMAIN, "iveo_factory_reset", {"id": did})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/iveo/<int:did>/teach", methods=["POST"])
-def iveo_teach(did: int):
-    resp = ha_call(HA_DOMAIN, "iveo_teach", {"id": did})
-    return jsonify(resp or {"state": True})
-
-
-# -------------------- Device Scan/Learn endpoints --------------------
-@app.route("/api/devices/scan/start", methods=["POST"])
-def device_scan_start():
-    resp = ha_call(HA_DOMAIN, "device_scan_start")
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/devices/scan/stop", methods=["POST"])
-def device_scan_stop():
-    resp = ha_call(HA_DOMAIN, "device_scan_stop")
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/devices/scan/result", methods=["GET"])
-def device_scan_result():
-    resp = ha_call(HA_DOMAIN, "device_scan_result") or {}
-    found_ids = resp.get("foundIds") or []
-    scan_state = resp.get("scanState", 0)
-    # scanState 3=END_SUCCESS, 4=END_FAILED
-    finished = scan_state in (3, 4)
-    return jsonify({
-        **resp,
-        "found": bool(found_ids) and scan_state == 3,
-        "finished": finished,
-        "foundId": found_ids[0] if found_ids else None,
+async def handle_log(request: web.Request) -> web.Response:
+    try:
+        since = int(request.query.get("since", 0))
+    except ValueError:
+        since = 0
+    app = request.app[BACKEND]
+    return web.json_response({
+        "seq": app.seq,
+        "events_connected": app.events_connected,
+        "entries": [e for e in app.log if e["seq"] > since],
     })
 
 
-@app.route("/api/devices/save", methods=["POST"])
-def device_save():
-    body = request.get_json(force=True) or {}
-    did = int(body.get("id", 0))
-    resp = ha_call(HA_DOMAIN, "device_save", {"id": did})
-    return jsonify(resp or {"state": True})
+async def handle_log_clear(request: web.Request) -> web.Response:
+    request.app[BACKEND].log.clear()
+    return web.json_response({"ok": True})
 
 
-@app.route("/api/devices/<int:did>/setFunction", methods=["POST"])
-def device_set_function(did: int):
-    body = request.get_json(force=True) or {}
-    func = body.get("function", "SELECT")
-    resp = ha_call(HA_DOMAIN, "device_set_function", {"id": did, "function": func})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/devices/<int:did>/setType", methods=["POST"])
-def device_set_type(did: int):
-    body = request.get_json(force=True) or {}
-    dtype = body.get("type", "UNKNOWN")
-    resp = ha_call(HA_DOMAIN, "device_set_type", {"id": did, "type": dtype})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/devices/<int:did>/setState", methods=["POST"])
-def device_set_state(did: int):
-    body = request.get_json(force=True) or {}
-    state = body.get("state", "STOPPED_OFF")
-    dtype = body.get("type", "DEVICE")
-    resp = ha_call(HA_DOMAIN, "device_set_state", {"id": did, "state": state, "type": dtype})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/devices/<int:did>/setTargetValue", methods=["POST"])
-def device_set_target_value(did: int):
-    body = request.get_json(force=True) or {}
-    value = int(body.get("value", 0))
-    dtype = body.get("type", "DEVICE")
-    resp = ha_call(HA_DOMAIN, "device_set_target_value", {"id": did, "value": value, "type": dtype})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/devices/writeManual", methods=["POST"])
-def device_write_manual():
-    body = request.get_json(force=True) or {}
-    did = int(body.get("id", 0))
-    address = body.get("address", "")
-    name = body.get("name", f"Device-{did}")
-    dtype = body.get("type", "UNKNOWN")
-    resp = ha_call(HA_DOMAIN, "device_write_manual", {"id": did, "address": address, "name": name, "type": dtype})
-    return jsonify(resp or {"state": True})
-
-
-# -------------------- Sensor endpoints --------------------
-@app.route("/api/sensors", methods=["GET"])
-def sensors_list():
-    ids = ha_call(HA_DOMAIN, "sensor_get_ids") or {}
-    id_list = ids.get("ids", []) if isinstance(ids, dict) else []
-    calls = []
-    for sid in id_list:
-        calls.append((HA_DOMAIN, "sensor_get_info", {"id": int(sid)}))
-        calls.append((HA_DOMAIN, "sensor_get_values", {"id": int(sid)}))
-    results = ha_call_many(calls) if calls else []
-    rows = []
-    for i, sid in enumerate(id_list):
-        info = results[i * 2] if i * 2 < len(results) else {}
-        vals = results[i * 2 + 1] if i * 2 + 1 < len(results) else {}
-        rows.append({"id": int(sid), "name": info.get("name", f"Sensor-{sid}"), "info": info, "values": vals})
-    return jsonify(rows)
-
-
-@app.route("/api/sensors/<int:sid>/info", methods=["GET"])
-def sensor_info(sid: int):
-    resp = ha_call(HA_DOMAIN, "sensor_get_info", {"id": sid}) or {}
-    return jsonify(resp)
-
-
-@app.route("/api/sensors/<int:sid>/values", methods=["GET"])
-def sensor_values(sid: int):
-    resp = ha_call(HA_DOMAIN, "sensor_get_values", {"id": sid}) or {}
-    return jsonify(resp)
-
-
-@app.route("/api/sensors/<int:sid>/update", methods=["POST"])
-def sensor_update_values(sid: int):
-    resp = ha_call(HA_DOMAIN, "sensor_update_values", {"id": sid})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/sensors/<int:sid>/setLabel", methods=["PUT"])
-def sensor_set_label(sid: int):
-    body = request.get_json(force=True) or {}
-    label = body.get("label", f"Sensor-{sid}")
-    resp = ha_call(HA_DOMAIN, "sensor_set_label", {"id": sid, "label": label})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/sensors/<int:sid>", methods=["DELETE"])
-def sensor_delete(sid: int):
-    resp = ha_call(HA_DOMAIN, "sensor_delete", {"id": sid})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/sensors/writeManual", methods=["POST"])
-def sensor_write_manual():
-    body = request.get_json(force=True) or {}
-    sid = int(body.get("id", 0))
-    address = body.get("address", "")
-    name = body.get("name", f"Sensor-{sid}")
-    resp = ha_call(HA_DOMAIN, "sensor_write_manual", {"id": sid, "address": address, "name": name})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/sensors/teach/start", methods=["POST"])
-def sensor_teach_start():
-    resp = ha_call(HA_DOMAIN, "sensor_teach_start")
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/sensors/teach/stop", methods=["POST"])
-def sensor_teach_stop():
-    resp = ha_call(HA_DOMAIN, "sensor_teach_stop")
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/sensors/teach/result", methods=["GET"])
-def sensor_teach_result():
-    resp = ha_call(HA_DOMAIN, "sensor_teach_result") or {}
-    teach_state = resp.get("teach_state", 0)
-    found_id = resp.get("found_id")
-    # teach_state: 0=IDLE, 1=RUN, 2=END_SUCCESS
-    return jsonify({
-        **resp,
-        "found": teach_state == 2 and found_id is not None,
-        "finished": teach_state != 1,
-        "foundId": found_id,
+async def handle_info(request: web.Request) -> web.Response:
+    return web.json_response({
+        "version": request.app[BACKEND].version,
+        "direct_access": request.app[BACKEND].direct_access,
     })
 
 
-# -------------------- Sender endpoints --------------------
-@app.route("/api/senders", methods=["GET"])
-def senders_list():
-    ids = ha_call(HA_DOMAIN, "sender_get_ids") or {}
-    id_list = ids.get("ids", []) if isinstance(ids, dict) else []
-    calls = []
-    for sid in id_list:
-        calls.append((HA_DOMAIN, "sender_get_info", {"id": int(sid)}))
-        calls.append((HA_DOMAIN, "sender_get_values", {"id": int(sid)}))
-    results = ha_call_many(calls) if calls else []
-    rows = []
-    for i, sid in enumerate(id_list):
-        info = results[i * 2] if i * 2 < len(results) else {}
-        vals = results[i * 2 + 1] if i * 2 + 1 < len(results) else {}
-        rows.append({"id": int(sid), "name": info.get("name", f"Sender-{sid}"), "info": info, "values": vals})
-    return jsonify(rows)
-
-
-@app.route("/api/senders/<int:sid>/info", methods=["GET"])
-def sender_info(sid: int):
-    resp = ha_call(HA_DOMAIN, "sender_get_info", {"id": sid}) or {}
-    return jsonify(resp)
-
-
-@app.route("/api/senders/<int:sid>/values", methods=["GET"])
-def sender_values(sid: int):
-    resp = ha_call(HA_DOMAIN, "sender_get_values", {"id": sid}) or {}
-    return jsonify(resp)
-
-
-@app.route("/api/senders/<int:sid>/update", methods=["POST"])
-def sender_update_values(sid: int):
-    resp = ha_call(HA_DOMAIN, "sender_update_values", {"id": sid})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/senders/<int:sid>/setLabel", methods=["PUT"])
-def sender_set_label(sid: int):
-    body = request.get_json(force=True) or {}
-    label = body.get("label", f"Sender-{sid}")
-    resp = ha_call(HA_DOMAIN, "sender_set_label", {"id": sid, "label": label})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/senders/<int:sid>", methods=["DELETE"])
-def sender_delete(sid: int):
-    resp = ha_call(HA_DOMAIN, "sender_delete", {"id": sid})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/senders/writeManual", methods=["POST"])
-def sender_write_manual():
-    body = request.get_json(force=True) or {}
-    sid = int(body.get("id", 0))
-    address = int(body.get("address", 0))
-    channel = int(body.get("channel", 0))
-    reset_count = int(body.get("reset_count", 0))
-    name = body.get("name", f"Sender-{sid}")
-    resp = ha_call(HA_DOMAIN, "sender_write_manual", {"id": sid, "address": address, "channel": channel, "reset_count": reset_count, "name": name})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/senders/teach/start", methods=["POST"])
-def sender_teach_start():
-    resp = ha_call(HA_DOMAIN, "sender_teach_start")
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/senders/teach/stop", methods=["POST"])
-def sender_teach_stop():
-    resp = ha_call(HA_DOMAIN, "sender_teach_stop")
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/senders/teach/result", methods=["GET"])
-def sender_teach_result():
-    resp = ha_call(HA_DOMAIN, "sender_teach_result") or {}
-    teach_state = resp.get("teach_state", 0)
-    sender_id = resp.get("sender_id")
-    return jsonify({
-        **resp,
-        "found": teach_state == 2 and sender_id is not None,
-        "finished": teach_state != 1,
-        "foundId": sender_id,
-    })
-
-
-# -------------------- Sensor Simulation (SenSim) endpoints --------------------
-@app.route("/api/sensim", methods=["GET"])
-def sensim_list():
-    ids = ha_call(HA_DOMAIN, "sensim_get_ids") or {}
-    id_list = ids.get("ids", []) if isinstance(ids, dict) else []
-    calls = []
-    for sid in id_list:
-        calls.append((HA_DOMAIN, "sensim_get_config", {"id": int(sid)}))
-        calls.append((HA_DOMAIN, "sensim_get_values", {"id": int(sid)}))
-    results = ha_call_many(calls) if calls else []
-    rows = []
-    for i, sid in enumerate(id_list):
-        cfg = results[i * 2] if i * 2 < len(results) else {}
-        vals = results[i * 2 + 1] if i * 2 + 1 < len(results) else {}
-        rows.append({"id": int(sid), "name": cfg.get("name", f"SenSim-{sid}"), "activity": cfg.get("activity", 0), "values": vals})
-    return jsonify(rows)
-
-
-@app.route("/api/sensim/<int:sid>/config", methods=["GET"])
-def sensim_get_config(sid: int):
-    resp = ha_call(HA_DOMAIN, "sensim_get_config", {"id": sid}) or {}
-    return jsonify(resp)
-
-
-@app.route("/api/sensim/<int:sid>/setConfig", methods=["POST"])
-def sensim_set_config(sid: int):
-    body = request.get_json(force=True) or {}
-    activity = int(body.get("activity", 0))
-    resp = ha_call(HA_DOMAIN, "sensim_set_config", {"id": sid, "activity": activity})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/sensim/<int:sid>/setLabel", methods=["PUT"])
-def sensim_set_label(sid: int):
-    body = request.get_json(force=True) or {}
-    label = body.get("label", f"SenSim-{sid}")
-    resp = ha_call(HA_DOMAIN, "sensim_set_label", {"id": sid, "label": label})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/sensim/<int:sid>/values", methods=["GET"])
-def sensim_get_values(sid: int):
-    resp = ha_call(HA_DOMAIN, "sensim_get_values", {"id": sid}) or {}
-    return jsonify(resp)
-
-
-@app.route("/api/sensim/<int:sid>/setValues", methods=["POST"])
-def sensim_set_values(sid: int):
-    body = request.get_json(force=True) or {}
-    payload = {
-        "id": sid,
-        "wind_digital": int(body.get("wind_digital", 0)),
-        "rain_digital": int(body.get("rain_digital", 0)),
-        "temp_digital": int(body.get("temp_digital", 0)),
-        "light_digital": int(body.get("light_digital", 0)),
-        "temp_analog": int(body.get("temp_analog", 0)),
-        "wind_analog": int(body.get("wind_analog", 0)),
-        "sun_1_analog": int(body.get("sun_1_analog", 0)),
-        "day_light_analog": int(body.get("day_light_analog", 0)),
-        "sun_2_analog": int(body.get("sun_2_analog", 0)),
-        "sun_3_analog": int(body.get("sun_3_analog", 0)),
-    }
-    resp = ha_call(HA_DOMAIN, "sensim_set_values", payload)
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/sensim/<int:sid>/test", methods=["GET"])
-def sensim_get_test(sid: int):
-    resp = ha_call(HA_DOMAIN, "sensim_get_test", {"id": sid}) or {}
-    return jsonify(resp)
-
-
-@app.route("/api/sensim/<int:sid>/setTest", methods=["POST"])
-def sensim_set_test(sid: int):
-    body = request.get_json(force=True) or {}
-    test_mode = int(body.get("test_mode", body.get("testMode", 0)))
-    resp = ha_call(HA_DOMAIN, "sensim_set_test", {"id": sid, "test_mode": test_mode})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/sensim/<int:sid>/drive", methods=["POST"])
-def sensim_drive(sid: int):
-    body = request.get_json(force=True) or {}
-    command = body.get("command", "AUTOMATIC")
-    resp = ha_call(HA_DOMAIN, "sensim_drive", {"id": sid, "command": command})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/sensim/<int:sid>/store", methods=["POST"])
-def sensim_store(sid: int):
-    body = request.get_json(force=True) or {}
-    actor_id = int(body.get("actor_id", 0))
-    resp = ha_call(HA_DOMAIN, "sensim_store", {"id": sid, "actor_id": actor_id})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/sensim/<int:sid>", methods=["DELETE"])
-def sensim_delete(sid: int):
-    body = request.get_json(force=True) or {}
-    actor_id = int(body.get("actor_id", 0))
-    resp = ha_call(HA_DOMAIN, "sensim_delete", {"id": sid, "actor_id": actor_id})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/sensim/<int:sid>/factoryReset", methods=["POST"])
-def sensim_factory_reset(sid: int):
-    resp = ha_call(HA_DOMAIN, "sensim_factory", {"id": sid})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/sensim/factoryReset", methods=["POST"])
-def sensim_factory_reset_all():
-    """Reset ALL sensim devices."""
-    ids = ha_call(HA_DOMAIN, "sensim_get_ids") or {}
-    id_list = ids.get("ids", []) if isinstance(ids, dict) else []
-    for sid in id_list:
-        ha_call(HA_DOMAIN, "sensim_factory", {"id": int(sid)})
-    return jsonify({"state": True})
-
-
-# -------------------- Firmware endpoints --------------------
-@app.route("/api/firmware/version", methods=["GET"])
-def firmware_version():
-    resp = ha_call(HA_DOMAIN, "get_gateway_firmware_version") or {}
-    return jsonify(resp)
-
-
-@app.route("/api/firmware/upload", methods=["POST"])
-def firmware_upload():
-    """Trigger firmware update on the gateway.
-    The actual firmware transfer happens at the serial protocol level.
-    This endpoint triggers the gateway's firmware update procedure."""
-    resp = ha_call(HA_DOMAIN, "firmware_update")
-    return jsonify(resp or {"state": True})
-
-
-# -------------------- Additional Parameter endpoints --------------------
-@app.route("/api/gateway/temperature", methods=["GET"])
-def gateway_temperature():
-    resp = ha_call(HA_DOMAIN, "get_temperature") or {}
-    return jsonify(resp)
-
-
-@app.route("/api/gateway/forward", methods=["GET", "POST"])
-def gateway_forward():
-    if request.method == "GET":
-        resp = ha_call(HA_DOMAIN, "get_forward") or {}
-        return jsonify(resp)
-    body = request.get_json(force=True) or {}
-    state = bool(body.get("state", False))
-    resp = ha_call(HA_DOMAIN, "set_forward", {"state": state})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/gateway/setDuty", methods=["POST"])
-def gateway_set_duty():
-    body = request.get_json(force=True) or {}
-    mode = int(body.get("mode", 0))
-    resp = ha_call(HA_DOMAIN, "set_duty", {"mode": mode})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/gateway/setRF", methods=["POST"])
-def gateway_set_rf():
-    body = request.get_json(force=True) or {}
-    address = int(body.get("address", 0))
-    reset_count = int(body.get("resetCount", 0))
-    resp = ha_call(HA_DOMAIN, "set_rf", {"net_address": address, "reset_count": reset_count})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/gateway/ping", methods=["GET"])
-def gateway_ping():
-    resp = ha_call(HA_DOMAIN, "ping_gateway") or {}
-    return jsonify(resp)
-
-
-@app.route("/api/gateway/state", methods=["GET"])
-def gateway_state():
-    resp = ha_call(HA_DOMAIN, "gateway_state") or {}
-    return jsonify(resp)
-
-
-# -------------------- Enhanced Device Movement endpoints --------------------
-@app.route("/api/devices/<int:did>/movePos", methods=["POST"])
-def device_move_pos(did: int):
-    body = request.get_json(force=True) or {}
-    position_pct = int(body.get("position", 0))
-    # Frontend uses HA convention (0=closed, 100=open).
-    # moveDevicePos in python-selve-new expects Selve convention (0=open, 100=closed)
-    # and handles the 0-65535 conversion internally via percentageToValue().
-    position = 100 - position_pct
-    command = body.get("command", "MANUAL")
-    resp = ha_call(HA_DOMAIN, "device_move_pos", {"id": did, "position": position, "command": command, "type": "DEVICE"})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/devices/<int:did>/savePos1", methods=["POST"])
-def device_save_pos1(did: int):
-    resp = ha_call(HA_DOMAIN, "device_save_pos1", {"id": did, "type": "DEVICE"})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/devices/<int:did>/savePos2", methods=["POST"])
-def device_save_pos2(did: int):
-    resp = ha_call(HA_DOMAIN, "device_save_pos2", {"id": did, "type": "DEVICE"})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/devices/commandResult", methods=["GET"])
-def device_command_result():
-    resp = ha_call(HA_DOMAIN, "command_result") or {}
-    return jsonify(resp)
-
-
-# -------------------- Iveo enhanced endpoints --------------------
-@app.route("/api/iveo/commandResult", methods=["GET"])
-def iveo_command_result():
-    resp = ha_call(HA_DOMAIN, "iveo_command_result") or {}
-    return jsonify(resp)
-
-
-@app.route("/api/iveo/<int:iid>/setConfig", methods=["POST"])
-def iveo_set_config(iid: int):
-    body = request.get_json(force=True) or {}
-    activity = int(body.get("activity", 0))
-    resp = ha_call(HA_DOMAIN, "iveo_set_type", {"id": iid, "activity": activity})
-    return jsonify(resp or {"state": True})
-
-
-@app.route("/api/iveo/<int:iid>/config", methods=["GET"])
-def iveo_get_config(iid: int):
-    resp = ha_call(HA_DOMAIN, "iveo_get_type", {"id": iid}) or {}
-    return jsonify(resp)
-
-
-# -------------------- XML Log endpoint (view captured logs) --------------------
-@app.route("/api/xmllog", methods=["GET"])
-def xml_log():
-    return jsonify(_xml_log)
-
-
-@app.route("/api/xmllog/clear", methods=["POST"])
-def xml_log_clear():
-    _xml_log.clear()
-    return jsonify({"state": True})
-
-
-# -------------------- App entry --------------------
-@app.route("/", methods=["GET"]) 
-def index():
-    return app.send_static_file("index.html")
+async def handle_index(request: web.Request) -> web.StreamResponse:
+    index = request.app[BACKEND].frontend / "index.html"
+    if not index.is_file():
+        raise web.HTTPNotFound(text="Frontend is not built")
+    return web.FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+
+def _local_name(host: str) -> bool:
+    """An IP address or a name that only exists in the local network."""
+    name = (urlsplit("//" + host).hostname or "").rstrip(".")
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return bool(name) and ("." not in name or name.endswith(LOCAL_SUFFIXES))
+
+
+@web.middleware
+async def guard(request: web.Request, handler):
+    app = request.app[BACKEND]
+    if request.remote != INGRESS_PROXY:  # the ingress proxy has checked the Home Assistant login
+        if app.supervised and not app.direct_access:
+            raise web.HTTPForbidden(text="Open the Selve Configurator from the Home Assistant sidebar.")
+        origin = request.headers.get("Origin")
+        if not _local_name(request.host) or (origin and urlsplit(origin).netloc != request.host):
+            raise web.HTTPForbidden(text="Open the Selve Configurator by IP address or a local name.")
+    # A foreign web page can send a form post, but not JSON, without asking first.
+    if request.method not in ("GET", "HEAD") and request.content_type != "application/json":
+        raise web.HTTPUnsupportedMediaType(text="application/json required")
+    return await handler(request)
+
+
+# --- gateway events ------------------------------------------------------------
+
+async def _listen_events(app: Backend) -> None:
+    """Record the integration's ``selve_event`` bus events for the log view."""
+    base = app.ha_url.replace("http", "ws", 1)
+    url = base + ("/websocket" if app.supervised else "/api/websocket")
+    while True:
+        try:
+            async with app.session.ws_connect(url, heartbeat=30) as ws:
+                await ws.receive_json()
+                await ws.send_json({"type": "auth", "access_token": app.ha_token})
+                if (await ws.receive_json()).get("type") != "auth_ok":
+                    raise ConnectionError("authentication failed")
+                await ws.send_json({"id": 1, "type": "subscribe_events", "event_type": "selve_event"})
+                if not (await ws.receive_json()).get("success"):
+                    raise ConnectionError("subscription refused")
+                app.events_connected = True
+                async for msg in ws:
+                    if msg.type != WSMsgType.TEXT:
+                        continue
+                    payload = json.loads(msg.data)
+                    if payload.get("type") == "event":
+                        data = dict(payload["event"].get("data") or {})
+                        data.pop("device_id", None)
+                        _record(app, "event", str(data.pop("type", "event")), data)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # keep trying; the log view shows the state
+            _LOGGER.debug("Event stream ended: %s", err)
+        app.events_connected = False
+        await asyncio.sleep(10)
+
+
+async def _lifecycle(app: web.Application):
+    backend = app[BACKEND]
+    backend.session = ClientSession(timeout=ClientTimeout(total=CALL_TIMEOUT))
+    listener = asyncio.create_task(_listen_events(backend))
+    yield
+    listener.cancel()
+    await asyncio.gather(listener, return_exceptions=True)
+    await backend.session.close()
+
+
+# --- setup ---------------------------------------------------------------------
+
+def _version() -> str:
+    try:
+        for line in (ROOT / "config.yaml").read_text(encoding="utf-8").splitlines():
+            if line.startswith("version:"):
+                return line.split(":", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return "dev"
+
+
+def _options() -> dict:
+    try:
+        return json.loads(OPTIONS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _frontend_dir() -> Path:
+    """The built frontend: ./frontend in the image, the build output in a checkout."""
+    checkout = ROOT / "frontend-src" / "dist" / "spa"
+    return checkout if checkout.is_dir() else ROOT / "frontend"
+
+
+def create_app(ha_url: str | None = None, ha_token: str | None = None,
+               frontend: Path | None = None, direct_access: bool | None = None) -> web.Application:
+    ha_url = ha_url or os.environ.get("HA_URL")  # only given for development and tests
+    backend = Backend(
+        ha_url=ha_url or "http://supervisor/core",
+        ha_token=ha_token or os.environ.get("SUPERVISOR_TOKEN") or os.environ.get("HA_TOKEN", ""),
+        supervised=not ha_url,
+        direct_access=bool(_options().get("direct_access")) if direct_access is None else direct_access,
+        frontend=frontend or _frontend_dir(),
+    )
+    app = web.Application(middlewares=[guard], client_max_size=MAX_BODY)
+    app[BACKEND] = backend
+    app.cleanup_ctx.append(_lifecycle)
+    app.router.add_post("/api/call/{service}", handle_call)
+    app.router.add_post("/api/batch", handle_batch)
+    app.router.add_get("/api/log", handle_log)
+    app.router.add_post("/api/log/clear", handle_log_clear)
+    app.router.add_get("/api/info", handle_info)
+    app.router.add_get("/", handle_index)
+    if backend.frontend.is_dir():
+        app.router.add_static("/", backend.frontend)
+    return app
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8199)
+    logging.basicConfig(level=logging.INFO)
+    # No access log: the UI asks every few seconds while a page with a search or the log is open.
+    web.run_app(create_app(), host="0.0.0.0", port=PORT, access_log=None)

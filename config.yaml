@@ -1,8 +1,9 @@
 image: "ghcr.io/kannix2005/selve-configurator-{arch}"
 name: "Selve Configurator"
-description: "Web-based configurator for the Selve USB-RF Gateway – manage devices, groups, sensors, senders, IVEO controllers, senSim, firmware, and gateway settings."
-version: "2.4.2"
+description: "Set up and maintain the Selve USB-RF gateway: actuators, groups, sensors, senders, IVEO, sensor simulation and gateway settings."
+version: "3.0.0"
 slug: "selve_configurator"
+url: "https://github.com/Kannix2005/SelveConfigurator"
 arch:
   - aarch64
   - amd64
@@ -10,11 +11,14 @@ arch:
   - armv7
 startup: application
 init: false
-hassio_api: true
 homeassistant_api: true
-auth_api: true
+ingress: true
+ingress_port: 8199
+panel_icon: "mdi:window-shutter"
+panel_title: "Selve"
 ports:
-  8199/tcp: 8199
-webui: "http://[HOST]:[PORT:8199]/"
-options: {}
-schema: {}
+  8199/tcp: null
+options:
+  direct_access: false
+schema:
+  direct_access: bool

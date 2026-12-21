@@ -1,273 +1,112 @@
 <template>
-  <q-page class="q-pa-md">
-    <div class="row items-center q-mb-md">
-      <div class="text-h5">Senders (Remote Controls)</div>
-      <q-space />
-      <q-btn color="primary" label="Refresh" icon="refresh" @click="loadSenders" :loading="loading" class="q-mr-sm" />
-      <q-btn color="secondary" label="Teach Sender" icon="school" @click="startTeach" :loading="teaching" />
+  <page-frame
+    :title="$t('nav.senders')"
+    :subtitle="$t('senders.subtitle')"
+    :loading="loading"
+    :error="error"
+    :ready="senders !== null"
+    :empty="senders && !senders.length ? $t('senders.empty') : ''"
+    :empty-icon="mdiRemote"
+    @refresh="reload()"
+  >
+    <template #actions>
+      <q-btn unelevated color="primary" :icon="mdiPlus" :label="$t('senders.teach')" :disable="full" @click="teaching = true">
+        <q-tooltip v-if="full">{{ $t("senders.full", { max: LIMITS.sender }) }}</q-tooltip>
+      </q-btn>
+      <item-menu :entries="pageMenu" />
+    </template>
+
+    <div v-if="full" class="sc-note q-mb-md">
+      <q-icon :name="mdiInformationOutline" size="20px" />
+      <div>{{ $t("senders.full", { max: LIMITS.sender }) }}</div>
+    </div>
+    <div v-if="senders && senders.length" class="sc-small sc-muted q-mb-md">{{ $t("senders.eventNote") }}</div>
+
+    <div class="sc-grid">
+      <item-card
+        v-for="sender in senders"
+        :key="sender.id"
+        :icon="mdiRemote"
+        :tone="sender.missing ? 'problem' : ''"
+        :title="sender.name || $t('senders.unnamed', { id: sender.id })"
+        :caption="`ID ${sender.id} · ${hexAddress(sender.address) || '–'}`"
+      >
+        <template #top><item-menu :entries="menuOf(sender)" /></template>
+        <q-card-section v-if="sender.missing" class="q-pt-none sc-muted">{{ $t("common.unreadable") }}</q-card-section>
+        <q-card-section v-else class="q-pt-none">
+          <dl class="sc-facts">
+            <dt>{{ $t("senders.channel") }}</dt>
+            <dd>{{ sender.channel }}</dd>
+            <dt>{{ $t("senders.lastEvent") }}</dt>
+            <dd>
+              {{ $t(`senders.event.${sender.lastEvent}`) }}
+              <q-tooltip v-if="sender.lastEvent === 'UNKNOWN'">{{ $t("senders.eventUnknownHint") }}</q-tooltip>
+            </dd>
+          </dl>
+          <div class="sc-small sc-muted q-mt-sm">
+            {{ $t("senders.resetCount") }}: {{ sender.resetCount }}
+            <q-tooltip>{{ $t("senders.resetCountHint") }}</q-tooltip>
+          </div>
+        </q-card-section>
+      </item-card>
     </div>
 
-    <!-- Teach Dialog -->
-    <q-dialog v-model="teachDialogOpen" persistent>
-      <q-card style="min-width: 400px">
-        <q-card-section class="row items-center">
-          <q-icon name="school" size="md" color="primary" class="q-mr-sm" />
-          <span class="text-h6">Sender Teach Mode</span>
-        </q-card-section>
-        <q-card-section>
-          <div v-if="teaching" class="text-center">
-            <q-spinner-dots size="40px" color="primary" />
-            <div class="q-mt-sm">Waiting for sender signal... Press a button on the remote control.</div>
-          </div>
-          <div v-else-if="teachResult">
-            <div v-if="teachResult.found" class="text-positive">
-              <q-icon name="check_circle" /> Sender learned!
-              <div class="q-mt-sm">ID: {{ teachResult.foundId }}</div>
-              <div v-if="teachResult.name" class="q-mt-xs">Name: {{ teachResult.name }}</div>
-            </div>
-            <div v-else class="text-negative">
-              <q-icon name="cancel" /> No sender found.
-            </div>
-          </div>
-        </q-card-section>
-        <q-card-actions align="right">
-          <q-btn v-if="teaching" flat label="Stop Teaching" color="negative" @click="stopTeach" />
-          <q-btn flat label="Close" color="primary" v-close-popup @click="closeTeachDialog" />
-        </q-card-actions>
-      </q-card>
-    </q-dialog>
-
-    <!-- Sender Info Dialog -->
-    <q-dialog v-model="infoDialogOpen">
-      <q-card style="min-width: 500px">
-        <q-card-section class="row items-center q-pb-none">
-          <span class="text-h6">Sender {{ selectedSender?.id }} Info</span>
-          <q-space />
-          <q-btn icon="close" flat round dense v-close-popup />
-        </q-card-section>
-        <q-card-section v-if="selectedSenderInfo">
-          <q-list dense>
-            <q-item v-for="(value, key) in selectedSenderInfo" :key="key">
-              <q-item-section>
-                <q-item-label caption>{{ key }}</q-item-label>
-                <q-item-label>{{ formatValue(value) }}</q-item-label>
-              </q-item-section>
-            </q-item>
-          </q-list>
-        </q-card-section>
-        <q-card-section v-if="selectedSenderValues">
-          <div class="text-subtitle2 q-mb-sm">Current Values</div>
-          <q-list dense>
-            <q-item v-for="(value, key) in selectedSenderValues" :key="key">
-              <q-item-section>
-                <q-item-label caption>{{ key }}</q-item-label>
-                <q-item-label>{{ formatValue(value) }}</q-item-label>
-              </q-item-section>
-            </q-item>
-          </q-list>
-        </q-card-section>
-      </q-card>
-    </q-dialog>
-
-    <!-- Senders Table -->
-    <q-table
-      flat
-      bordered
-      :rows="senders"
-      :columns="columns"
-      row-key="id"
-      :loading="loading"
-      :pagination="{ rowsPerPage: 20 }"
-    >
-      <template v-slot:body="props">
-        <q-tr :props="props">
-          <q-td key="id" :props="props">{{ props.row.id }}</q-td>
-          <q-td key="name" :props="props">
-            <span class="cursor-pointer text-primary" @click="editLabel(props.row)">
-              {{ props.row.name || 'Sender-' + props.row.id }}
-              <q-icon name="edit" size="xs" class="q-ml-xs" />
-            </span>
-          </q-td>
-          <q-td key="channel" :props="props">
-            {{ props.row.info?.rf_channel ?? '-' }}
-          </q-td>
-          <q-td key="address" :props="props">
-            {{ props.row.info?.rf_address ?? '-' }}
-          </q-td>
-          <q-td key="actions" :props="props">
-            <div class="q-gutter-xs">
-              <q-btn dense flat icon="sync" color="primary" @click="updateSender(props.row.id)">
-                <q-tooltip>Update Values</q-tooltip>
-              </q-btn>
-              <q-btn dense flat icon="info" color="info" @click="showInfo(props.row)">
-                <q-tooltip>Sender Info</q-tooltip>
-              </q-btn>
-              <q-btn dense flat icon="delete" color="negative" @click="confirmDelete(props.row)">
-                <q-tooltip>Delete Sender</q-tooltip>
-              </q-btn>
-            </div>
-          </q-td>
-        </q-tr>
-      </template>
-
-      <template v-slot:no-data>
-        <div class="full-width row flex-center text-grey q-gutter-sm">
-          <q-icon name="settings_remote" size="md" />
-          <span>No senders found. Use "Teach Sender" to add one.</span>
-        </div>
-      </template>
-    </q-table>
-  </q-page>
+    <teach-dialog v-model="teaching" kind="sender" @changed="reload(true)" />
+    <manual-entry-dialog
+      v-model="adding"
+      kind="sender"
+      :used-ids="(senders || []).map((sender) => sender.id)"
+      @saved="reload(true)"
+    />
+  </page-frame>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
-import { useQuasar } from 'quasar'
-import axios from 'axios'
+import { computed, ref } from "vue";
+import { mdiDeleteOutline, mdiInformationOutline, mdiPencil, mdiPlus, mdiRemote } from "@quasar/extras/mdi-v6";
+import { call } from "src/api";
+import { askName, confirm, perform, useLoader } from "src/actions";
+import { loadSenders } from "src/data";
+import { t } from "src/i18n";
+import { LIMITS, hexAddress } from "src/selve";
+import ItemCard from "components/ItemCard.vue";
+import ItemMenu from "components/ItemMenu.vue";
+import ManualEntryDialog from "components/ManualEntryDialog.vue";
+import PageFrame from "components/PageFrame.vue";
+import TeachDialog from "components/TeachDialog.vue";
 
-const $q = useQuasar()
+const { data: senders, loading, error, reload } = useLoader(loadSenders);
 
-const senders = ref([])
-const loading = ref(false)
-const teaching = ref(false)
-const teachDialogOpen = ref(false)
-const teachResult = ref(null)
-const infoDialogOpen = ref(false)
-const selectedSender = ref(null)
-const selectedSenderInfo = ref(null)
-const selectedSenderValues = ref(null)
+const teaching = ref(false);
+const adding = ref(false);
+const full = computed(() => (senders.value || []).length >= LIMITS.sender);
 
-const columns = [
-  { name: 'id', label: 'ID', field: 'id', sortable: true, align: 'left' },
-  { name: 'name', label: 'Name', field: 'name', sortable: true, align: 'left' },
-  { name: 'channel', label: 'Channel', align: 'center' },
-  { name: 'address', label: 'Address', align: 'center' },
-  { name: 'actions', label: 'Actions', align: 'center' },
-]
+const pageMenu = computed(() => [
+  { header: t("common.expert") },
+  { label: t("senders.addManually"), icon: mdiPlus, action: () => (adding.value = true) },
+]);
 
-function formatValue(val) {
-  if (typeof val === 'object') return JSON.stringify(val)
-  return String(val)
-}
+const menuOf = (sender) => [
+  { label: t("common.rename"), icon: mdiPencil, action: () => rename(sender) },
+  { separator: true },
+  { label: t("common.delete"), icon: mdiDeleteOutline, danger: true, action: () => remove(sender) },
+];
 
-async function loadSenders() {
-  loading.value = true
-  try {
-    const { data } = await axios.get('/api/senders')
-    senders.value = Array.isArray(data) ? data : []
-  } catch (e) {
-    $q.notify({ color: 'negative', message: 'Failed to load senders', icon: 'error' })
-  } finally {
-    loading.value = false
+async function rename(sender) {
+  const name = await askName({ title: t("senders.renameTitle"), name: sender.name });
+  if (name === null || name === sender.name) return;
+  if (await perform(() => call("sender_set_label", { id: sender.id, label: name }), t("common.renamed", { name }))) {
+    sender.name = name;
   }
 }
 
-async function updateSender(id) {
-  try {
-    await axios.post(`/api/senders/${id}/update`)
-    $q.notify({ color: 'positive', message: 'Sender updated', icon: 'check' })
-    await loadSenders()
-  } catch (e) {
-    $q.notify({ color: 'negative', message: 'Failed to update sender', icon: 'error' })
-  }
+async function remove(sender) {
+  const ok = await confirm({
+    title: t("senders.deleteTitle", { name: sender.name || sender.id }),
+    warning: t("senders.deleteText"),
+    ok: t("common.delete"),
+    danger: true,
+  });
+  if (ok && (await perform(() => call("sender_delete", { id: sender.id }), t("common.deleted")))) reload(true);
 }
-
-function editLabel(sender) {
-  $q.dialog({
-    title: 'Rename Sender',
-    message: 'Enter new label:',
-    prompt: { model: sender.name || `Sender-${sender.id}`, type: 'text' },
-    cancel: true,
-  }).onOk(async label => {
-    try {
-      await axios.put(`/api/senders/${sender.id}/setLabel`, { label })
-      sender.name = label
-      $q.notify({ color: 'positive', message: 'Sender renamed', icon: 'check' })
-    } catch (e) {
-      $q.notify({ color: 'negative', message: 'Failed to rename', icon: 'error' })
-    }
-  })
-}
-
-function confirmDelete(sender) {
-  $q.dialog({
-    title: 'Confirm Delete',
-    message: `Delete sender ${sender.name || sender.id}?`,
-    cancel: true,
-    persistent: true,
-  }).onOk(async () => {
-    try {
-      await axios.delete(`/api/senders/${sender.id}`)
-      $q.notify({ color: 'positive', message: 'Sender deleted', icon: 'check' })
-      await loadSenders()
-    } catch (e) {
-      $q.notify({ color: 'negative', message: 'Failed to delete', icon: 'error' })
-    }
-  })
-}
-
-async function showInfo(sender) {
-  selectedSender.value = sender
-  try {
-    const [infoRes, valsRes] = await Promise.all([
-      axios.get(`/api/senders/${sender.id}/info`),
-      axios.get(`/api/senders/${sender.id}/values`),
-    ])
-    selectedSenderInfo.value = infoRes.data
-    selectedSenderValues.value = valsRes.data
-    infoDialogOpen.value = true
-  } catch (e) {
-    $q.notify({ color: 'negative', message: 'Failed to load sender info', icon: 'error' })
-  }
-}
-
-// Teach flow
-let teachPollInterval = null
-
-async function startTeach() {
-  teachDialogOpen.value = true
-  teaching.value = true
-  teachResult.value = null
-  try {
-    await axios.post('/api/senders/teach/start')
-    teachPollInterval = setInterval(pollTeachResult, 2000)
-  } catch (e) {
-    teaching.value = false
-    $q.notify({ color: 'negative', message: 'Failed to start teaching', icon: 'error' })
-  }
-}
-
-async function pollTeachResult() {
-  try {
-    const { data } = await axios.get('/api/senders/teach/result')
-    if (data && (data.found || data.finished)) {
-      clearInterval(teachPollInterval)
-      teaching.value = false
-      teachResult.value = data
-      if (data.found) await loadSenders()
-    }
-  } catch (e) {
-    // continue polling
-  }
-}
-
-async function stopTeach() {
-  clearInterval(teachPollInterval)
-  try {
-    await axios.post('/api/senders/teach/stop')
-  } catch (e) {
-    // ignore
-  }
-  teaching.value = false
-}
-
-function closeTeachDialog() {
-  if (teaching.value) stopTeach()
-  teachResult.value = null
-}
-
-onMounted(loadSenders)
 </script>
-
-<style scoped>
-</style>

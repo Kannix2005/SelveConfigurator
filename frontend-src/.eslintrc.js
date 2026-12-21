@@ -59,6 +59,9 @@ module.exports = {
   rules: {
     
     'prefer-promise-reject-errors': 'off',
+    // A name that is used without being imported breaks a page only when it is opened.
+    'no-undef': 'error',
+    'no-unused-vars': 'error',
 
     // allow debugger during development only
     'no-debugger': process.env.NODE_ENV === 'production' ? 'error' : 'off'

@@ -1,10 +1,2 @@
-python-selve-new>=2.5.0
-flask
-flask_cors
-requests
-aiohttp
-itsdangerous
-Jinja2
-MarkupSafe
-six
-Werkzeug
+# For development and the tests; the add-on image installs aiohttp from Alpine (see Dockerfile).
+aiohttp>=3.10

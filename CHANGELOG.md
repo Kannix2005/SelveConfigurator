@@ -2,6 +2,54 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.0.0] - 2026-12-21
+
+A new version from the ground up: new look, new access, and every page checked against the gateway's XML
+specification (revision 2.0.2). Requires the integration Selve NG 3.4.2 or newer.
+
+### Changed
+- **Access**: the add-on now opens from the Home Assistant sidebar and uses Home Assistant's login. The
+  network port 8199 is closed by default, because it let everyone in the network operate the gateway
+  without a login. It can be switched back on with the new option *Direct access without login*.
+  The direct address then only answers when opened by IP address or a local name, so that foreign websites
+  cannot reach the gateway through the browser.
+- **Look**: rebuilt to fit Home Assistant – cards instead of wide tables, follows the active theme
+  including dark mode, usable on a phone, German and English (follows the browser, switchable).
+- **Errors are shown as errors.** The old backend answered "success" even when Home Assistant or the gateway
+  had refused a command. Now every message says what really happened, with the reason whenever Home
+  Assistant gives one.
+- commeo actuators and IVEO channels are separate pages. In the old device list an IVEO row acted on the
+  commeo actuator with the same number (drive, rename and delete hit the wrong device).
+- Positions are shown the same way everywhere ("30 % open"), matching Home Assistant.
+- States, faults and sensor values are shown in words and with units instead of raw numbers.
+
+### Added
+- Guided steps for searching actuators, teaching in sensors and senders, pairing IVEO channels and setting
+  end positions, with the notes and warnings from the specification. A search or teach-in is stopped when
+  its dialog is closed.
+- Names are checked while typing (23 bytes, no `& < > " '`), as the gateway requires.
+- Gateway page: state, radio load (duty cycle), and the radio network data in plain words.
+- Log page: every call with its answer, plus the live events of the gateway.
+- Tests for the backend against a simulated gateway (`dev/fake_ha.py`) and for the protocol values.
+
+### Fixed
+- Sensors: rain was shown when the sensor reported "no rain"; the temperature and light *ranges* were shown
+  as °C and lux; measured values were not converted to their units.
+- Sensor simulation: the switches sent "no alarm" for an alarm; temperatures were converted wrongly; only
+  5 of the 8 simulations could be used; teaching into an actuator did not ask for the actuator.
+- Groups: the member list crashed the page; only 16 of the 32 groups could be used; IVEO channels were
+  offered as members; the chosen actuators were not the ones written (fixed in the integration 3.4.2).
+- IVEO: pairing, learning and factory reset always used the first channel.
+- Searching for actuators: only the first actuator found could be saved, and the search kept running after
+  the dialog was closed.
+- Several buttons (step, sensor simulation drive / store / delete) always failed.
+
+### Removed
+- **Firmware update.** The old page only pretended to update the gateway; nothing was ever transferred.
+- The debug page that printed part of the add-on's access token, the unused Python packages (Flask,
+  requests, python-selve-new, …) and the unused routes of the old backend.
+- The temperature of the gateway (not part of the specification; the gateway answers "not available").
+
 ## [2.4.2] - 2026-05-13
 
 ### Fixed

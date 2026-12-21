@@ -1,31 +1,127 @@
-// app global css in SCSS form
+// Look of the add-on: cards, colours and spacing follow Home Assistant.
+// Colours come from the active Home Assistant theme (src/theme.js); the values
+// here are Home Assistant's defaults, used when no theme can be read.
 
-.row-equal-width {
-  .row {
-    background: rgba(#aa0, 0.1);
-  }
-  .row > div {
-    padding: 10px 15px;
-    background: rgba(#999, 0.15);
-    border: 1px solid rgba(#999, 0.2);
-  }
-  .row + .row {
-    margin-top: 1rem;
-  }
+:root {
+  --sc-primary: #03a9f4;
+  --sc-bg: #fafafa;
+  --sc-card: #ffffff;
+  --sc-text: #212121;
+  --sc-text2: #727272;
+  --sc-divider: rgba(0, 0, 0, 0.12);
+  --sc-error: #db4437;
+  --sc-warning: #f39c12;
+  --sc-success: #43a047;
+  --sc-radius: 12px;
+  --sc-off: #9e9e9e;
 }
 
-.h1 {
-  font-weight: 300;
-  font-size: 22px;
-  margin: 2px 12px 14px 14px;
-  line-height: 140%;
-  font-family: "Open sans", sans-serif;
+body.body--dark {
+  --sc-bg: #111111;
+  --sc-card: #1c1c1c;
+  --sc-text: #e1e1e1;
+  --sc-text2: #9b9b9b;
+  --sc-divider: rgba(225, 225, 225, 0.12);
+  --sc-off: #6f6f6f;
 }
 
-.shadow-box {
-  width: 90px;
-  height: 90px;
-  margin: 25px;
-  border-radius: 50%;
-  font-size: 12px;
+body {
+  background: var(--sc-bg);
+  color: var(--sc-text);
+  font-family: Roboto, "Noto Sans", -apple-system, "Segoe UI", sans-serif;
+  --q-negative: var(--sc-error);
+  --q-positive: var(--sc-success);
+  --q-warning: var(--sc-warning);
+  --q-dark: var(--sc-card);
+  --q-dark-page: var(--sc-bg);
 }
+
+// Card colours, not the theme's app header colour: the tabs need the primary colour as contrast.
+.sc-header {
+  background: var(--sc-card);
+  color: var(--sc-text);
+  border-bottom: 1px solid var(--sc-divider);
+}
+.sc-header .q-tab { text-transform: none; font-weight: 500; letter-spacing: 0; min-height: 44px; }
+
+.sc-page { max-width: 1240px; margin: 0 auto; padding: 16px; }
+@media (max-width: 599px) { .sc-page { padding: 8px; } }
+
+.sc-title { font-size: 22px; line-height: 28px; font-weight: 400; margin: 0; }
+.sc-subtitle { color: var(--sc-text2); font-size: 14px; line-height: 20px; margin: 2px 0 0; max-width: 70ch; }
+.sc-muted { color: var(--sc-text2); }
+.sc-small { font-size: 12px; line-height: 16px; }
+.sc-mono { font-family: "Roboto Mono", ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; }
+
+// A card like Home Assistant's ha-card
+.sc-card.q-card,
+.q-dialog .q-card {
+  background: var(--sc-card);
+  color: var(--sc-text);
+  border: 1px solid var(--sc-divider);
+  border-radius: var(--sc-radius);
+  box-shadow: none;
+}
+.sc-card-title { font-size: 16px; font-weight: 500; line-height: 24px; }
+.sc-section { font-size: 14px; font-weight: 500; color: var(--sc-text2); margin: 24px 4px 8px; }
+
+.sc-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+@media (max-width: 599px) { .sc-grid { gap: 8px; grid-template-columns: 1fr; } }
+.sc-grid.is-top { align-items: start; } // cards of different content keep their own height
+
+// A group of buttons to choose one of a few views
+.sc-segments { border: 1px solid var(--sc-divider); border-radius: 8px; overflow: hidden; }
+.sc-segments .q-btn { color: var(--sc-text2); }
+
+// Round coloured icon, like an entity icon in Home Assistant
+.sc-avatar {
+  width: 40px; height: 40px; border-radius: 50%; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--sc-off);
+  background: color-mix(in srgb, var(--sc-off) 18%, transparent);
+}
+.sc-avatar.is-active { color: var(--sc-primary); background: color-mix(in srgb, var(--sc-primary) 18%, transparent); }
+.sc-avatar.is-problem { color: var(--sc-error); background: color-mix(in srgb, var(--sc-error) 16%, transparent); }
+
+// Small status label
+.sc-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 10px; font-size: 12px; line-height: 16px; font-weight: 500;
+  color: var(--sc-text2); background: color-mix(in srgb, var(--sc-text2) 14%, transparent);
+  white-space: nowrap;
+}
+.sc-chip.is-ok { color: var(--sc-success); background: color-mix(in srgb, var(--sc-success) 16%, transparent); }
+.sc-chip.is-warning { color: var(--sc-warning); background: color-mix(in srgb, var(--sc-warning) 18%, transparent); }
+.sc-chip.is-error { color: var(--sc-error); background: color-mix(in srgb, var(--sc-error) 16%, transparent); }
+.sc-chip.is-info { color: var(--sc-primary); background: color-mix(in srgb, var(--sc-primary) 16%, transparent); }
+
+// Notice box inside cards and dialogs
+.sc-note {
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 10px 12px; border-radius: 8px; font-size: 14px; line-height: 20px;
+  background: color-mix(in srgb, var(--sc-primary) 10%, transparent);
+}
+.sc-note > .q-icon { color: var(--sc-primary); margin-top: 1px; }
+.sc-note.is-warning { background: color-mix(in srgb, var(--sc-warning) 14%, transparent); }
+.sc-note.is-warning > .q-icon { color: var(--sc-warning); }
+.sc-note.is-error { background: color-mix(in srgb, var(--sc-error) 12%, transparent); }
+.sc-note.is-error > .q-icon { color: var(--sc-error); }
+
+// Label / value rows
+.sc-facts { display: grid; grid-template-columns: minmax(110px, auto) 1fr; gap: 6px 16px; font-size: 14px; margin: 0; }
+.sc-facts dt { color: var(--sc-text2); }
+.sc-facts dd { margin: 0; overflow-wrap: anywhere; }
+
+// Position of a cover: filled part = how far it is closed
+.sc-level { height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--sc-text2) 22%, transparent); overflow: hidden; }
+.sc-level > div { height: 100%; background: var(--sc-primary); transition: width 0.4s; }
+
+.sc-steps { margin: 4px 0 0; padding-left: 20px; font-size: 14px; line-height: 22px; }
+.sc-steps li { margin-bottom: 6px; }
+
+.q-btn { text-transform: none; letter-spacing: 0; }
+.q-field--outlined .q-field__control { border-radius: 8px; }
+.q-menu, .q-notification { border-radius: 8px; }
+.q-menu { background: var(--sc-card); color: var(--sc-text); }
+.q-item__label--caption, .q-field__bottom { color: var(--sc-text2); }
+.q-dialog .q-card { width: 520px; max-width: calc(100vw - 16px); }
