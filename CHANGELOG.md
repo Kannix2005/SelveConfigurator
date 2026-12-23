@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [3.0.2] - unreleased
+## [3.0.2] - 2026-12-23
 
 ### Fixed
 - Teaching in a sender or sensor could end with "No sender was taught in" although it had worked. Most
