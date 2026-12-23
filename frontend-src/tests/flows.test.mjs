@@ -142,3 +142,12 @@ test("when every read failed, the reason of the first one is known", () => {
   assert.deepEqual(s.firstFailure([failed, failed]), { kind: "integration", detail: "x" });
   assert.equal(s.firstFailure([failed, { ok: true }]), null);
 });
+
+test("a teach-in whose success was not seen is recognised by the new entry", async () => {
+  const { taughtId } = await session();
+  assert.equal(taughtId([0, 3], [0, 1, 3]), 1);
+  assert.equal(taughtId([], [0]), 0);
+  assert.equal(taughtId([0, 3], [0, 3]), null); // nothing new
+  assert.equal(taughtId(null, [0, 3]), null); // unknown what was there before
+  assert.equal(taughtId([0], null), null);
+});

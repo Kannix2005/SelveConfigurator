@@ -68,7 +68,7 @@ import { call } from "src/api";
 import { askName, errorText, perform } from "src/actions";
 import { t } from "src/i18n";
 import { cleanName, nameOf } from "src/selve";
-import { createSession } from "src/session";
+import { createSession, taughtId } from "src/session";
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -89,8 +89,13 @@ let timer = null;
 let started = 0;
 let misses = 0;
 let seenRun = false;
+let known = null; // ids before the teach-in
+const readIds = () => call(`${props.kind}_get_ids`).then((result) => result.ids, () => null);
 const session = createSession(
-  () => call(`${props.kind}_teach_start`),
+  async () => {
+    known = await readIds();
+    await call(`${props.kind}_teach_start`);
+  },
   () => call(`${props.kind}_teach_stop`).catch(() => {}),
 );
 
@@ -158,7 +163,11 @@ async function poll() {
   else if (state === "END_SUCCESS" || (state === "IDLE" && (seenRun || seconds > 10)) || seconds > WINDOW + 30) {
     stopTimer();
     session.ended();
-    phase.value = "ended";
+    // The gateway shows a success only for a moment, which falls between two polls easily.
+    const taught = taughtId(known, await readIds());
+    if (phase.value !== "running") return;
+    if (taught !== null) await succeed(taught, "");
+    else phase.value = "ended";
   }
 }
 

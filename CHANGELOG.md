@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.0.2] - unreleased
+
+### Fixed
+- Teaching in a sender or sensor could end with "No sender was taught in" although it had worked. Most
+  likely the gateway shows the success only for a moment, which is missed between two queries. The dialog
+  now also checks whether an entry has been added.
+- The notes about Home Assistant said that new names need a reload; since integration 3.5.0 they do not.
+
+### Changed
+- The notes mention that deleted entries disappear from Home Assistant from integration 3.5.1 on.
+
 ## [3.0.1] - 2026-12-23
 
 Fixes from a review of 3.0.0. Works with the integration Selve NG 3.4.2 or newer.

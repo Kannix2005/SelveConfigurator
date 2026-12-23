@@ -37,7 +37,7 @@ export default {
   "common.renamed": "Umbenannt in „{name}“.",
   "common.deleted": "Gelöscht.",
   "common.notCurrent": "Möglich, sobald die Liste gelesen ist. Falls das nicht geklappt hat: „Aktualisieren“.",
-  "common.haChanged": "Home Assistant: Neue Einträge erscheinen ab Integration 3.5.0 von selbst, bei älteren nach dem Neuladen der Integration. Gelöschte lassen sich ab 3.5.0 unter „Geräte“ entfernen. Namen folgen nach dem Neuladen.",
+  "common.haChanged": "Home Assistant übernimmt neue Einträge und Namen ab Integration 3.5.0 von selbst, gelöschte entfernt es ab 3.5.1. Bei älteren Versionen: Integration neu laden und gelöschte Geräte von Hand entfernen.",
   "common.unreadable": "Konnte nicht gelesen werden",
   "common.confirmPhrase": "Zur Bestätigung „{phrase}“ eintippen",
   "common.secondsLeft": "noch {seconds} s",

@@ -38,7 +38,7 @@ export default {
   "common.deleted": "Deleted.",
   "common.unreadable": "Could not be read",
   "common.notCurrent": "Possible once the list has been read. If it was not, use “Refresh”.",
-  "common.haChanged": "Home Assistant: new entries appear by themselves from integration 3.5.0 on, with older ones after reloading the integration. Deleted ones can be removed under Devices from 3.5.0 on. Names follow after a reload.",
+  "common.haChanged": "Home Assistant takes over new entries and names by itself from integration 3.5.0 on and removes deleted ones from 3.5.1 on. With older versions, reload the integration and remove deleted devices by hand.",
   "common.confirmPhrase": "Type “{phrase}” to confirm",
   "common.secondsLeft": "{seconds} s left",
   "common.language": "Language",

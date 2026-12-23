@@ -36,10 +36,10 @@ Home Assistant's entities follow like this:
 
 - **New** actuators, groups and IVEO channels appear by themselves from integration 3.5.0 on; with older
   versions reload the integration (**Settings → Devices & services → Selve NG → ⋮ → Reload**).
-- **Deleted** ones can be removed in Home Assistant under *Devices* from 3.5.0 on.
-- **New names** follow after a reload of the integration.
+- **Deleted** ones disappear by themselves from 3.5.1 on; with 3.5.0 they can be removed under *Devices*.
+- **New names** are taken over at once from 3.5.0 on, before that after a reload of the integration.
 - **Senders**: from 3.5.0 on each sender is a device with an event entity that shows its key presses; a
-  taught-in or entered one appears by itself, a deleted one can be removed under *Devices*. Before 3.5.0
+  taught-in or entered one appears by itself, a deleted one disappears from 3.5.1 on. Before 3.5.0
   key presses only arrive as the event `selve_event` (type `sender_event`).
 - **Sensors and the sensor simulation** have no entities.
 

@@ -13,6 +13,7 @@ Input is checked against the rules of the integration, written down below
     curl -d '{"device_get_ids": 5}' 127.0.0.1:8123/__delay      # seconds; "*": every service
     curl -d '{"version": "3.4.1"}' 127.0.0.1:8123/__config      # an old integration
     curl -d '{"none_names": true}' 127.0.0.1:8123/__config      # unnamed actuators as "None"
+    curl -d '{"brief_success": true}' 127.0.0.1:8123/__config   # a teach-in is idle again before anybody asks
 """
 import asyncio
 import base64
@@ -244,6 +245,7 @@ class Gateway:
         self.delay = {}            # service (or "*") -> seconds before the answer
         self.version = "3.4.2"     # of the integration; None: cannot be asked
         self.none_names = False    # True: unnamed actuators are "None", as before library 2.6.1
+        self.brief_success = False
 
     # --- helpers ---------------------------------------------------------------
     def _get(self, table, data, what):
@@ -453,6 +455,9 @@ class Gateway:
                 new = self.started.setdefault("sensor_id", self._free(self.sensors, 8))
                 self.sensors.setdefault(new, {"name": f"Sensor {new}", "rf_address": str(14620600 + new),
                                               "values": dict(SENSOR_VALUES)})
+                if self.brief_success:
+                    self.started.pop("sensor", None)
+                    return {"teach_state": 0, "time_left": 0, "found_id": -1}
                 return {"teach_state": 2, "time_left": int(240 - t), "found_id": new}
 
             # senders
@@ -481,6 +486,9 @@ class Gateway:
                 new = self.started.setdefault("sender_id", self._free(self.senders, 63))
                 self.senders.setdefault(new, {"name": f"Sender {new}", "rf_address": str(8390300 + new),
                                               "rf_channel": 2, "rf_reset_count": 1, "last_event": 12})
+                if self.brief_success:
+                    self.started.pop("sender", None)
+                    return {"name": "", "teach_state": 0, "time_left": 0, "sender_id": 0, "sender_event": 0}
                 return {"name": self.senders[new]["name"], "teach_state": 2, "time_left": int(240 - t),
                         "sender_id": new, "sender_event": 12}
 
@@ -602,9 +610,9 @@ def create_app(gateway: Gateway | None = None, token: str | None = None) -> web.
 
     async def config(request: web.Request) -> web.Response:
         for name, value in (await request.json()).items():
-            if name in ("version", "none_names"):
+            if name in ("version", "none_names", "brief_success"):
                 setattr(gw, name, value)
-        return web.json_response({"version": gw.version, "none_names": gw.none_names})
+        return web.json_response({name: getattr(gw, name) for name in ("version", "none_names", "brief_success")})
 
     async def close_listeners(_app: web.Application) -> None:
         for ws in list(gw.listeners):  # otherwise stopping waits for the clients to hang up

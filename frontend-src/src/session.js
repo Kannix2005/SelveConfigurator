@@ -32,6 +32,12 @@ export function createSession(start, stop) {
   };
 }
 
+/** The entry a teach-in has added: ids before and after it (null if unknown). Null if there is none. */
+export function taughtId(before, after) {
+  if (!before || !after) return null;
+  return after.find((id) => !before.includes(id)) ?? null;
+}
+
 /** fn, but a call while the last one is still running does nothing. */
 export function oneAtATime(fn) {
   let busy = false;
