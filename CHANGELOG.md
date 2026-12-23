@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [3.0.1] - unreleased
+## [3.0.1] - 2026-12-23
 
 Fixes from a review of 3.0.0. Works with the integration Selve NG 3.4.2 or newer.
 
