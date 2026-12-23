@@ -7,6 +7,7 @@
     :ready="senders !== null"
     :empty="senders && !senders.length ? $t('senders.empty') : ''"
     :empty-icon="mdiRemote"
+    :note="changed ? $t('senders.haChanged') : ''"
     @refresh="reload()"
   >
     <template #actions>
@@ -51,12 +52,12 @@
       </item-card>
     </div>
 
-    <teach-dialog v-model="teaching" kind="sender" @changed="reload(true)" />
+    <teach-dialog v-model="teaching" kind="sender" @changed="refresh" />
     <manual-entry-dialog
       v-model="adding"
       kind="sender"
-      :used-ids="(senders || []).map((sender) => sender.id)"
-      @saved="reload(true)"
+      :used-ids="current ? senders.map((sender) => sender.id) : null"
+      @saved="refresh"
     />
   </page-frame>
 </template>
@@ -75,7 +76,13 @@ import ManualEntryDialog from "components/ManualEntryDialog.vue";
 import PageFrame from "components/PageFrame.vue";
 import TeachDialog from "components/TeachDialog.vue";
 
-const { data: senders, loading, error, reload } = useLoader(loadSenders);
+const { data: senders, loading, error, current, reload } = useLoader(loadSenders);
+
+const changed = ref(false); // Home Assistant has to follow
+function refresh() {
+  changed.value = true;
+  reload(true);
+}
 
 const teaching = ref(false);
 const adding = ref(false);
@@ -83,7 +90,7 @@ const full = computed(() => (senders.value || []).length >= LIMITS.sender);
 
 const pageMenu = computed(() => [
   { header: t("common.expert") },
-  { label: t("senders.addManually"), icon: mdiPlus, action: () => (adding.value = true) },
+  { label: t("senders.addManually"), icon: mdiPlus, disable: !current.value, action: () => (adding.value = true) },
 ]);
 
 const menuOf = (sender) => [
@@ -97,6 +104,7 @@ async function rename(sender) {
   if (name === null || name === sender.name) return;
   if (await perform(() => call("sender_set_label", { id: sender.id, label: name }), t("common.renamed", { name }))) {
     sender.name = name;
+    changed.value = true;
   }
 }
 
@@ -107,6 +115,6 @@ async function remove(sender) {
     ok: t("common.delete"),
     danger: true,
   });
-  if (ok && (await perform(() => call("sender_delete", { id: sender.id }), t("common.deleted")))) reload(true);
+  if (ok && (await perform(() => call("sender_delete", { id: sender.id }), t("common.deleted")))) refresh();
 }
 </script>

@@ -11,11 +11,19 @@
 
     <div v-if="gateway && gateway.failed.length" class="sc-note is-warning q-mb-md" role="alert">
       <q-icon :name="mdiAlert" size="20px" />
-      <div>{{ $t("gateway.failed", { count: gateway.failed.length }) }}</div>
+      <div>
+        {{ $t("gateway.failed", { count: gateway.failed.length }) }}
+        <div v-if="gateway.reason" class="text-weight-medium">{{ errorText(gateway.reason) }}</div>
+      </div>
     </div>
     <div v-if="restarting" class="sc-note q-mb-md">
       <q-icon :name="mdiRestart" size="20px" />
       <div>{{ $t("gateway.restarting") }}</div>
+    </div>
+
+    <div v-if="wasReset" class="sc-note q-mb-md" role="status">
+      <q-icon :name="mdiHomeAssistant" size="20px" />
+      <div>{{ $t("gateway.factoryHa") }}</div>
     </div>
 
     <div v-if="gateway" class="sc-grid is-top">
@@ -145,11 +153,11 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { Dialog } from "quasar";
 import {
-  mdiAlert, mdiAlertOctagon, mdiDeleteForever, mdiLanConnect, mdiRadioTower, mdiRestart, mdiSync,
+  mdiAlert, mdiAlertOctagon, mdiDeleteForever, mdiHomeAssistant, mdiLanConnect, mdiRadioTower, mdiRestart, mdiSync,
   mdiTimerSand,
 } from "@quasar/extras/mdi-v6";
 import { call, getInfo } from "src/api";
-import { askChoice, confirm, perform, useLoader } from "src/actions";
+import { askChoice, confirm, errorText, perform, useLoader } from "src/actions";
 import { loadGateway } from "src/data";
 import { t } from "src/i18n";
 import { hexAddress } from "src/selve";
@@ -249,6 +257,7 @@ async function restart() {
   if (sure && (await perform(() => call("reset"), t("gateway.restartOk")))) reloadLater();
 }
 
+const wasReset = ref(false);
 async function factoryReset() {
   const sure = await confirm({
     title: t("gateway.factoryTitle"),
@@ -258,7 +267,10 @@ async function factoryReset() {
     danger: true,
     phrase: "RESET",
   });
-  if (sure && (await perform(() => call("factory_reset_gateway"), t("gateway.factoryOk")))) reloadLater();
+  if (sure && (await perform(() => call("factory_reset_gateway"), t("gateway.factoryOk")))) {
+    wasReset.value = true;
+    reloadLater();
+  }
 }
 
 async function setDuty() {

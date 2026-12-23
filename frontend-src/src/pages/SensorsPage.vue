@@ -52,7 +52,7 @@
     <manual-entry-dialog
       v-model="adding"
       kind="sensor"
-      :used-ids="(sensors || []).map((sensor) => sensor.id)"
+      :used-ids="current ? sensors.map((sensor) => sensor.id) : null"
       @saved="reload(true)"
     />
   </page-frame>
@@ -72,7 +72,7 @@ import ManualEntryDialog from "components/ManualEntryDialog.vue";
 import PageFrame from "components/PageFrame.vue";
 import TeachDialog from "components/TeachDialog.vue";
 
-const { data: sensors, loading, error, reload } = useLoader(loadSensors);
+const { data: sensors, loading, error, current, reload } = useLoader(loadSensors);
 
 const teaching = ref(false);
 const adding = ref(false);
@@ -112,7 +112,7 @@ const toneOf = (sensor) => {
 
 const pageMenu = computed(() => [
   { header: t("common.expert") },
-  { label: t("sensors.addManually"), icon: mdiPlus, action: () => (adding.value = true) },
+  { label: t("sensors.addManually"), icon: mdiPlus, disable: !current.value, action: () => (adding.value = true) },
 ]);
 
 const menuOf = (sensor) => [

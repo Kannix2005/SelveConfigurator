@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.0.1] - unreleased
+
+Fixes from a review of 3.0.0. Works with the integration Selve NG 3.4.2 or newer.
+
+### Fixed
+- "New group", "Set up new channel", "Add simulation" and the manual entry could be used before the list had
+  been read (or after reading it failed). They then offered an occupied slot, and saving overwrote it. They
+  now wait for a current list.
+- With an integration older than 3.4.2, saving a group only said "The input was rejected". The add-on now
+  asks Home Assistant for the version first and says that the integration is too old; nothing is sent then.
+- Closing a search or teach-in while it was still starting left it running in the gateway.
+- Unnamed actuators were called "None".
+- A slow gateway could have the search result read twice, which reset the "Saved" marks.
+- One failed read while following a drive replaced the card with "Could not be read".
+- A list reloaded right after a change could show the state from before it.
+- Log: failed reads were missing under "Errors".
+- Gateway page: when no value could be read, the reason is shown (for example a missing integration).
+- Saving an intermediate position says "Command sent" instead of "Saved": the gateway's answer does not reach
+  the add-on.
+
+### Changed
+- After adding, renaming or deleting actuators, groups and IVEO channels, and after a factory reset, the page
+  says what Home Assistant will do with its entries. The Senders page says where key presses show up.
+- English texts use one term, "taught in", for what was also called "paired".
+
 ## [3.0.0] - 2026-12-21
 
 A new version from the ground up: new look, new access, and every page checked against the gateway's XML
@@ -16,8 +41,9 @@ specification (revision 2.0.2). Requires the integration Selve NG 3.4.2 or newer
 - **Look**: rebuilt to fit Home Assistant – cards instead of wide tables, follows the active theme
   including dark mode, usable on a phone, German and English (follows the browser, switchable).
 - **Errors are shown as errors.** The old backend answered "success" even when Home Assistant or the gateway
-  had refused a command. Now every message says what really happened, with the reason whenever Home
-  Assistant gives one.
+  had refused a command. Errors and refusals that Home Assistant reports are now shown, with the reason
+  whenever it gives one. For some commands (driving, saving positions, events, restart) the integration
+  reports success without the gateway's answer, so the add-on cannot tell whether they arrived.
 - commeo actuators and IVEO channels are separate pages. In the old device list an IVEO row acted on the
   commeo actuator with the same number (drive, rename and delete hit the wrong device).
 - Positions are shown the same way everywhere ("30 % open"), matching Home Assistant.

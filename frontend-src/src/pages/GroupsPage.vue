@@ -7,11 +7,12 @@
     :ready="data !== null"
     :empty="groups && !groups.length ? $t('groups.empty') : ''"
     :empty-icon="mdiAccountMultipleOutline"
+    :note="changed ? $t('common.haChanged') : ''"
     @refresh="reload()"
   >
     <template #actions>
       <q-btn unelevated color="primary" :icon="mdiPlus" :label="$t('groups.add')" :disable="!free.length" @click="create">
-        <q-tooltip v-if="!free.length">{{ $t("groups.full") }}</q-tooltip>
+        <q-tooltip v-if="!free.length">{{ $t(current ? "groups.full" : "common.notCurrent") }}</q-tooltip>
       </q-btn>
     </template>
 
@@ -41,7 +42,7 @@
       </item-card>
     </div>
 
-    <group-edit-dialog v-model="editing" :group="target" :used-ids="usedIds" :devices="devices" @saved="reload(true)" />
+    <group-edit-dialog v-model="editing" :group="target" :used-ids="usedIds" :devices="devices" @saved="refresh" />
   </page-frame>
 </template>
 
@@ -59,13 +60,19 @@ import ItemCard from "components/ItemCard.vue";
 import ItemMenu from "components/ItemMenu.vue";
 import PageFrame from "components/PageFrame.vue";
 
-const { data, loading, error, reload } = useLoader(async () => {
+const { data, loading, error, current, reload } = useLoader(async () => {
   const [groups, devices] = await Promise.all([loadGroups(), loadDevices()]);
   return { groups, devices };
 });
 const groups = computed(() => (data.value ? data.value.groups : null));
 const devices = computed(() => (data.value ? data.value.devices : []));
-const usedIds = computed(() => (groups.value || []).map((group) => group.id));
+const usedIds = computed(() => (current.value ? groups.value.map((group) => group.id) : null));
+
+const changed = ref(false); // Home Assistant has to follow
+function refresh() {
+  changed.value = true;
+  reload(true);
+}
 const free = computed(() => freeIds(usedIds.value, LIMITS.group));
 
 const nameOfMember = (id) => {
@@ -103,6 +110,6 @@ async function remove(group) {
     ok: t("common.delete"),
     danger: true,
   });
-  if (ok && (await perform(() => call("group_delete", { id: group.id }), t("common.deleted")))) reload(true);
+  if (ok && (await perform(() => call("group_delete", { id: group.id }), t("common.deleted")))) refresh();
 }
 </script>

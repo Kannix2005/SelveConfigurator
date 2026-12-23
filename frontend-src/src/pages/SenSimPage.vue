@@ -91,7 +91,7 @@ import SenSimDriveDialog from "components/SenSimDriveDialog.vue";
 import SenSimValuesDialog from "components/SenSimValuesDialog.vue";
 
 // The actuators are only needed to pick one; the page works without them.
-const { data, loading, error, reload } = useLoader(async () => {
+const { data, loading, error, current, reload } = useLoader(async () => {
   const [sims, devices] = await Promise.all([loadSenSims(), loadDevices().catch(() => null)]);
   return { sims, devices };
 });
@@ -100,7 +100,7 @@ const devices = computed(() => (data.value ? data.value.devices : null));
 
 // The gateway lists only the simulations in use; a free slot becomes one by activating it.
 const freeId = computed(() => {
-  const free = freeIds((sims.value || []).map((sim) => sim.id), LIMITS.sensim);
+  const free = freeIds(current.value ? sims.value.map((sim) => sim.id) : null, LIMITS.sensim);
   return free.length ? free[0] : null;
 });
 

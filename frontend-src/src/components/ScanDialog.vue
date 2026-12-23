@@ -78,10 +78,11 @@ import { mdiAlertCircle, mdiCheck, mdiInformationOutline } from "@quasar/extras/
 import { batch, call } from "src/api";
 import { askName, errorText, perform } from "src/actions";
 import { t } from "src/i18n";
-import { hexAddress, nameOf } from "src/selve";
+import { cleanName, hexAddress, nameOf } from "src/selve";
+import { createSession, oneAtATime } from "src/session";
 
 defineProps({ modelValue: { type: Boolean, default: false } });
-const emit = defineEmits(["update:modelValue", "changed"]);
+const emit = defineEmits(["update:modelValue", "changed", "saved"]);
 
 const WINDOW = 240; // seconds an actuator stays in installation mode
 const phase = ref("intro"); // intro | running | done | failed
@@ -94,7 +95,11 @@ const starting = ref(false);
 let timer = null;
 let started = 0;
 let misses = 0;
-let touched = false; // a scan was started: the gateway may hold temporary actuators
+// Stopping also removes found actuators that were not saved.
+const session = createSession(
+  () => call("device_scan_start"),
+  () => call("device_scan_stop").catch(() => {}).finally(() => emit("changed")),
+);
 
 function stopTimer() {
   clearInterval(timer);
@@ -105,7 +110,6 @@ function reset() {
   stopTimer();
   phase.value = "intro";
   found.value = [];
-  touched = false;
 }
 
 function fail(message) {
@@ -116,10 +120,11 @@ function fail(message) {
 
 async function start() {
   starting.value = true;
-  const ok = await perform(() => call("device_scan_start"));
+  let running = false;
+  await perform(async () => (running = await session.start()));
   starting.value = false;
-  if (!ok) return;
-  touched = true;
+  if (!running) return;
+  stopTimer();
   started = Date.now();
   misses = 0;
   count.value = 0;
@@ -130,7 +135,7 @@ async function start() {
   timer = setInterval(poll, 2000);
 }
 
-async function poll() {
+const poll = oneAtATime(async () => {
   const seconds = Math.round((Date.now() - started) / 1000);
   left.value = Math.max(0, WINDOW - seconds);
   let result;
@@ -150,7 +155,7 @@ async function poll() {
   else if (now === "END_FAILED") fail(t("scan.failed"));
   else if (seconds > WINDOW + 90) fail(t("scan.timeout"));
   else if (now !== "IDLE") state.value = now;
-}
+});
 
 async function showResult(ids) {
   stopTimer();
@@ -162,7 +167,7 @@ async function showResult(ids) {
   }
   found.value = ids.map((id, i) => ({
     id,
-    name: rows[i].ok ? rows[i].result.name : "",
+    name: cleanName(rows[i].ok && rows[i].result.name),
     address: rows[i].ok ? rows[i].result.rfAddress : null,
     saved: false,
     busy: false,
@@ -179,6 +184,7 @@ async function save(entry) {
   entry.busy = false;
   if (!entry.saved) return;
   emit("changed");
+  emit("saved");
   const name = await askName({ title: t("scan.nameTitle"), name: entry.name });
   if (name && name !== entry.name && (await perform(() => call("device_set_label", { id: entry.id, label: name })))) {
     entry.name = name;
@@ -188,12 +194,10 @@ async function save(entry) {
 
 const close = () => emit("update:modelValue", false);
 
-// Leaving the dialog ends the search; that also removes found actuators that were not saved.
+// Leaving the dialog ends the search.
 function finish() {
   stopTimer();
-  if (!touched) return;
-  touched = false;
-  call("device_scan_stop").catch(() => {}).finally(() => emit("changed"));
+  session.leave();
 }
 onBeforeUnmount(finish);
 </script>

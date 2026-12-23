@@ -97,6 +97,8 @@ class Backend(unittest.IsolatedAsyncioTestCase):
             data = dict(sample, id=5 if service.startswith("iveo") else 7 if "write_manual" in service else 0)
             if service.startswith("device_move") or service.startswith("device_save_pos"):
                 data["type"], data["command"] = "DEVICE", "MANUAL"
+            if service.startswith("group_move") or service == "group_stop":
+                data["command"] = "MANUAL"
             if service == "sensim_drive":
                 data["command"] = "STOP"
             status, body = await self.call(service, data)
@@ -114,6 +116,46 @@ class Backend(unittest.IsolatedAsyncioTestCase):
         self.gw.fail = {"device_get_info": "schema"}
         status, body = await self.call("device_get_info", {"id": "abc"})
         self.assertEqual((status, body["kind"], body["error"]), (400, "invalid", ""))
+
+    async def test_an_integration_too_old_for_group_writing_is_named(self):
+        data = {"id": 3, "ids": [0, 1], "name": "Neu"}
+        for version in ("3.3.9", "3.4.1"):
+            self.gw.version = version
+            status, body = await self.call("group_write", data)
+            self.assertEqual((status, body["kind"]), (502, "integration"), version)
+        # 3.3 would accept the list and write other actuators: nothing may be sent.
+        self.assertNotIn("group_write", [name for name, _ in self.gw.calls])
+
+    async def test_bare_400_for_a_group_without_a_known_version_is_an_old_integration(self):
+        self.gw.version = None
+        self.gw.fail = {"group_write": "schema"}
+        status, body = await self.call("group_write", {"id": 3, "ids": [0], "name": "Neu"})
+        self.assertEqual((status, body["kind"]), (502, "integration"))
+
+    async def test_a_current_integration_keeps_rejected_group_input_as_rejected(self):
+        status, body = await self.call("group_write", {"id": 99, "ids": [64], "name": "Neu"})
+        self.assertEqual((status, body["kind"]), (400, "invalid"))
+        status, body = await self.call("group_write", {"id": 3, "ids": [0], "name": "Neu"})
+        self.assertEqual((status, body["ok"]), (200, True))
+
+    async def test_the_fake_rejects_what_the_integration_rejects(self):
+        for service, data in (("device_get_info", {}), ("device_get_info", {"id": "abc"}),
+                              ("device_move_up", {"id": 0}), ("device_set_type", {"id": 0, "type": "ROCKET"}),
+                              ("group_write", {"id": 1, "ids": [64], "name": "x"}),
+                              ("sensim_set_config", {"id": 0, "activity": "maybe"})):
+            status, body = await self.call(service, data)
+            self.assertEqual((status, body["kind"]), (400, "invalid"), (service, data))
+
+    async def test_the_fake_can_answer_slowly_and_leave_actuators_unnamed(self):
+        resp = await self.client.session.post(self.ha.make_url("/__delay"), json={"device_get_info": 0.3})
+        self.assertEqual(resp.status, 200)
+        self.gw.devices[0]["name"] = ""
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        self.assertEqual((await self.call("device_get_info", {"id": 0}))[1]["result"]["name"], "")
+        self.assertGreaterEqual(loop.time() - started, 0.3)
+        self.gw.none_names = True
+        self.assertEqual((await self.call("device_get_info", {"id": 0}))[1]["result"]["name"], "None")
 
     async def test_only_json_objects_are_forwarded(self):
         for data in ([], "x", 5):

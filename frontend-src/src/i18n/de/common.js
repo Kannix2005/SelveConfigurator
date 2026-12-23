@@ -36,6 +36,8 @@ export default {
   "common.sent": "Befehl gesendet.",
   "common.renamed": "Umbenannt in „{name}“.",
   "common.deleted": "Gelöscht.",
+  "common.notCurrent": "Möglich, sobald die Liste gelesen ist. Falls das nicht geklappt hat: „Aktualisieren“.",
+  "common.haChanged": "Home Assistant: Neue Einträge erscheinen ab Integration 3.5.0 von selbst, bei älteren nach dem Neuladen der Integration. Gelöschte lassen sich ab 3.5.0 unter „Geräte“ entfernen. Namen folgen nach dem Neuladen.",
   "common.unreadable": "Konnte nicht gelesen werden",
   "common.confirmPhrase": "Zur Bestätigung „{phrase}“ eintippen",
   "common.secondsLeft": "noch {seconds} s",

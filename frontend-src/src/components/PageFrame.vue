@@ -21,6 +21,11 @@
       </div>
     </div>
 
+    <div v-if="note" class="sc-note q-mb-md" role="status">
+      <q-icon :name="mdiHomeAssistant" size="20px" />
+      <div>{{ note }}</div>
+    </div>
+
     <div v-if="loading && !ready" class="row justify-center q-pa-xl">
       <q-spinner size="32px" color="primary" />
     </div>
@@ -36,7 +41,7 @@
 
 <script setup>
 // Frame of a page: title, actions, loading and error state, text for "nothing here".
-import { mdiAlertCircle, mdiRefresh } from "@quasar/extras/mdi-v6";
+import { mdiAlertCircle, mdiHomeAssistant, mdiRefresh } from "@quasar/extras/mdi-v6";
 import { errorText } from "src/actions";
 
 defineProps({
@@ -48,6 +53,7 @@ defineProps({
   empty: { type: String, default: "" }, // shown instead of nothing when there is no entry
   emptyIcon: { type: String, default: "" },
   refreshable: { type: Boolean, default: true },
+  note: { type: String, default: "" }, // a lasting remark about what was just done
 });
 defineEmits(["refresh"]);
 </script>

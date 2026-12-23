@@ -1,5 +1,6 @@
 export default {
-  "senders.subtitle": "Hand-held transmitters and wall switches taught into the gateway so that Home Assistant can react to their key presses.",
+  "senders.subtitle": "Hand-held transmitters and wall switches taught into the gateway so that Home Assistant can react to their key presses. From integration 3.5.0 on, key presses show up there in an event entity of each sender; before that only as the event “selve_event”.",
+  "senders.haChanged": "Home Assistant: from integration 3.5.0 on, a sender taught in or entered appears by itself as a device with an event entity; a deleted one can be removed under Devices. Before 3.5.0 a sender exists there only as the event “selve_event” (type sender_event).",
   "senders.empty": "No sender is taught into the gateway yet. Use “Teach in a sender” to add one.",
   "senders.unnamed": "Sender {id}",
   "senders.teach": "Teach in a sender",

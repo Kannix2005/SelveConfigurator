@@ -25,7 +25,7 @@ export default {
   "log.event.dutycycle_event": "Radio load changed",
   "log.event.log_event": "Message from the gateway",
   "log.event.device_scan_event": "Searching for actuators",
-  "log.event.sensor_teach_event": "Sensor being paired",
-  "log.event.sender_teach_event": "Sender being paired",
+  "log.event.sensor_teach_event": "Sensor being taught in",
+  "log.event.sender_teach_event": "Sender being taught in",
   "log.event.unknown_event": "Unknown event",
 };

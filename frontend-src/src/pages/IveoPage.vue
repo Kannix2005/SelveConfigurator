@@ -7,11 +7,12 @@
     :ready="data !== null"
     :empty="channels && !channels.length ? $t('iveo.empty') : ''"
     :empty-icon="mdiRemote"
+    :note="changed ? $t('common.haChanged') : ''"
     @refresh="reload()"
   >
     <template #actions>
       <q-btn unelevated color="primary" :icon="mdiPlus" :label="$t('iveo.add')" :disable="!free.length" @click="creating = true">
-        <q-tooltip v-if="!free.length">{{ $t("iveo.full") }}</q-tooltip>
+        <q-tooltip v-if="!free.length">{{ $t(current ? "iveo.full" : "common.notCurrent") }}</q-tooltip>
       </q-btn>
     </template>
 
@@ -49,8 +50,8 @@
       </item-card>
     </div>
 
-    <iveo-channel-dialog v-model="creating" :used-ids="usedIds" @changed="reload(true)" @created="(channel) => pair(channel, 'teach')" />
-    <iveo-channel-dialog v-model="editing" :channel="editTarget" :used-ids="usedIds" @changed="reload(true)" />
+    <iveo-channel-dialog v-model="creating" :used-ids="usedIds" @changed="refresh" @created="(channel) => pair(channel, 'teach')" />
+    <iveo-channel-dialog v-model="editing" :channel="editTarget" :used-ids="usedIds" @changed="refresh" />
     <iveo-teach-dialog v-model="teaching" :channel="teachTarget" :mode="teachMode" />
   </page-frame>
 </template>
@@ -83,9 +84,15 @@ async function load() {
   return { channels, repeater };
 }
 
-const { data, loading, error, reload } = useLoader(load);
+const { data, loading, error, current, reload } = useLoader(load);
 const channels = computed(() => (data.value ? data.value.channels : null));
-const usedIds = computed(() => (channels.value || []).map((channel) => channel.id));
+const usedIds = computed(() => (current.value ? channels.value.map((channel) => channel.id) : null));
+
+const changed = ref(false); // Home Assistant has to follow
+function refresh() {
+  changed.value = true;
+  reload(true);
+}
 const free = computed(() => freeIds(usedIds.value, LIMITS.iveo));
 
 // IVEO is one-way radio: nothing comes back from the actuator, so there is no position to ask for.
@@ -143,6 +150,7 @@ async function rename(channel) {
   if (name === null || name === channel.name) return;
   if (await perform(() => call("iveo_set_label", { id: channel.id, label: name }), t("common.renamed", { name }))) {
     channel.name = name;
+    changed.value = true;
   }
 }
 
@@ -155,6 +163,6 @@ async function reset(channel) {
     danger: true,
     phrase: t("iveo.resetPhrase"),
   });
-  if (ok && (await perform(() => call("iveo_factory_reset", { id: channel.id }), t("iveo.resetDone")))) reload(true);
+  if (ok && (await perform(() => call("iveo_factory_reset", { id: channel.id }), t("iveo.resetDone")))) refresh();
 }
 </script>

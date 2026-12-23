@@ -117,9 +117,20 @@ export function parseAddress(text, min = 0, max = 0xffffff) {
 
 /** Lowest ids not used yet, e.g. for a new group. */
 export function freeIds(used, limit) {
+  if (!used) return []; // the list is not known: nothing may be taken for free
   const taken = new Set(used.map(Number));
   return Array.from({ length: limit }, (_, i) => i).filter((i) => !taken.has(i));
 }
+
+/** A name as the gateway stores it; libraries before 2.6.1 report an empty one as "None". */
+export const cleanName = (name) => (!name || name === "None" ? "" : name);
+
+/** The entry to show after a read again: a failed one keeps what was known. */
+export const keepReadable = (old, fresh) => (fresh.missing && old ? old : fresh);
+
+/** The reason of the first failed call when every one of them failed, else null. */
+export const firstFailure = (rows) =>
+  rows.length && rows.every((row) => !row.ok) ? { kind: rows[0].kind, detail: rows[0].error } : null;
 
 /** 8 byte base64 mask to the ids whose bit is set (bit 0 of byte 0 is id 0). */
 export function maskToIds(mask) {
@@ -134,3 +145,10 @@ export function maskToIds(mask) {
 /** Whether a call only reads; the log view hides those by default. */
 export const isRead = (service) =>
   /(_get_|^get_|_result$|^group_read$|^ping_gateway$|^gateway_state$|_update_values$)/.test(service);
+
+/** Whether the log view shows an entry; a failed read is never hidden. */
+export function showLogEntry(entry, filter, showReads) {
+  if (!showReads && entry.kind === "call" && entry.ok && isRead(entry.name)) return false;
+  if (filter === "error") return !entry.ok;
+  return filter === "all" || entry.kind === filter;
+}

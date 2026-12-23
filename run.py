@@ -9,6 +9,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import time
 from collections import deque
 from pathlib import Path
@@ -28,6 +29,9 @@ CALL_TIMEOUT = 45
 SLOW_CALLS = {"reset": 90, "factory_reset_gateway": 120}
 LOG_SIZE = 500
 MAX_BODY = 64 * 1024
+# Older versions of the integration cannot write the members of a group as this add-on sends
+# them: 3.4.x rejects the list, 3.3.x would take it and write other actuators.
+GROUP_WRITE_SINCE = (3, 4, 2)
 # Names of this server that no public DNS entry can have. With direct access a foreign
 # website could otherwise point its own name at this address and act as the user.
 LOCAL_SUFFIXES = (".local", ".home.arpa", ".internal")
@@ -113,12 +117,42 @@ async def call_service(app: Backend, service: str, data: dict | None) -> dict:
         url += "?return_response"
     started = time.monotonic()
     try:
-        result = await _post(app, service, url, data)
+        result = await (_write_group if service == "group_write" else _post)(app, service, url, data)
     except CallError as err:
         _record(app, "call", service, data, started, error=err)
         raise
     _record(app, "call", service, data, started, result=result)
     return result
+
+
+async def _write_group(app, service: str, url: str, data: dict) -> dict:
+    version = await _integration_version(app)
+    if version is not None and version < GROUP_WRITE_SINCE:
+        raise CallError(502, "integration", "Selve NG is older than 3.4.2")
+    try:
+        return await _post(app, service, url, data)
+    except CallError as err:
+        # 3.4.0 and 3.4.1 want a string and answer a list with a bare 400.
+        if version is None and err.kind == "invalid" and not err.message and isinstance(data.get("ids"), list):
+            raise CallError(502, "integration", "Selve NG is older than 3.4.2") from err
+        raise
+
+
+async def _integration_version(app) -> tuple | None:
+    """The version of the integration, None if Home Assistant does not tell."""
+    async def ask():
+        async with app.session.ws_connect(_websocket_url(app)) as ws:
+            await _authenticate(app, ws)
+            await ws.send_json({"id": 1, "type": "manifest/get", "integration": "selve"})
+            return (await ws.receive_json())["result"]["version"]
+
+    try:
+        version = await asyncio.wait_for(ask(), 10)
+        found = re.match(r"(\d+)\.(\d+)\.(\d+)", str(version))
+        return tuple(map(int, found.groups())) if found else None
+    except (ClientError, asyncio.TimeoutError, ConnectionError, ValueError, KeyError, TypeError) as err:
+        _LOGGER.debug("Version of Selve NG unknown: %r", err)
+        return None
 
 
 async def _post(app, service: str, url: str, data: dict) -> dict:
@@ -277,17 +311,23 @@ async def guard(request: web.Request, handler):
 
 # --- gateway events ------------------------------------------------------------
 
+def _websocket_url(app: Backend) -> str:
+    return app.ha_url.replace("http", "ws", 1) + ("/websocket" if app.supervised else "/api/websocket")
+
+
+async def _authenticate(app: Backend, ws) -> None:
+    await ws.receive_json()
+    await ws.send_json({"type": "auth", "access_token": app.ha_token})
+    if (await ws.receive_json()).get("type") != "auth_ok":
+        raise ConnectionError("authentication failed")
+
+
 async def _listen_events(app: Backend) -> None:
     """Record the integration's ``selve_event`` bus events for the log view."""
-    base = app.ha_url.replace("http", "ws", 1)
-    url = base + ("/websocket" if app.supervised else "/api/websocket")
     while True:
         try:
-            async with app.session.ws_connect(url, heartbeat=30) as ws:
-                await ws.receive_json()
-                await ws.send_json({"type": "auth", "access_token": app.ha_token})
-                if (await ws.receive_json()).get("type") != "auth_ok":
-                    raise ConnectionError("authentication failed")
+            async with app.session.ws_connect(_websocket_url(app), heartbeat=30) as ws:
+                await _authenticate(app, ws)
                 await ws.send_json({"id": 1, "type": "subscribe_events", "event_type": "selve_event"})
                 if not (await ws.receive_json()).get("success"):
                     raise ConnectionError("subscription refused")

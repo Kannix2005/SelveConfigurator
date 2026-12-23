@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { Dialog, Notify } from "quasar";
 import { t } from "./i18n";
+import { createLoader } from "./loader";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
 import NameDialog from "./components/NameDialog.vue";
 
@@ -62,35 +63,19 @@ export const askChoice = ({ title, message, value, options }) =>
   });
 
 /**
- * Loads the data of a page: { data, loading, error, reload }.
+ * Loads the data of a page: { data, loading, error, current, reload }.
  * reload(true) refreshes without the loading state and keeps the data on failure.
+ * `current` is false while the data may not be what the gateway holds.
  */
 export function useLoader(load) {
   const data = ref(null);
   const loading = ref(true);
   const error = ref(null);
-  let running = null;
-
-  function reload(silent = false) {
-    if (running) return running;
-    if (!silent) loading.value = true;
-    running = load()
-      .then((value) => {
-        data.value = value;
-        error.value = null;
-      })
-      .catch((err) => {
-        if (!silent || data.value === null) error.value = err;
-      })
-      .finally(() => {
-        loading.value = false;
-        running = null;
-      });
-    return running;
-  }
+  const current = ref(false);
+  const reload = createLoader(load, { data, loading, error, current });
 
   onMounted(() => reload());
-  return { data, loading, error, reload };
+  return { data, loading, error, current, reload };
 }
 
 /** Calls fn every `ms` while the component is shown and the tab is visible. */

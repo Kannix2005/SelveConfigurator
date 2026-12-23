@@ -62,6 +62,7 @@ export default {
   "gateway.factoryTitle": "Gateway auf Werkszustand zurücksetzen?",
   "gateway.factoryText": "Das Gateway löscht alle benutzerspezifischen Einstellungen und alle eingelernten Sender, Aktoren und weitere gespeicherte Daten.",
   "gateway.factoryWarning": "Das lässt sich nicht rückgängig machen. Sichere vorher, was du brauchst (zum Beispiel die Werte unter „Funknetz“).",
+  "gateway.factoryHa": "Home Assistant zeigt noch die alten Einträge. Lade die Integration „Selve NG“ neu; ab 3.5.0 lassen sie sich unter „Geräte“ entfernen.",
   "gateway.factoryOk": "Das Gateway wurde auf den Werkszustand zurückgesetzt.",
 
   "gateway.setDuty": "Sendesperre einstellen (nicht dokumentiert)",

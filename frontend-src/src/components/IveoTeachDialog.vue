@@ -1,7 +1,7 @@
 <template>
-  <q-dialog :model-value="modelValue" persistent @update:model-value="(value) => $emit('update:modelValue', value)" @show="reset" @hide="stopTimer">
+  <q-dialog :model-value="modelValue" persistent @update:model-value="(value) => $emit('update:modelValue', value)" @show="reset" @hide="finish">
     <q-card v-if="channel">
-      <q-card-section class="sc-card-title">{{ $t(`iveo.${mode}.title`, { name: channel.name }) }}</q-card-section>
+      <q-card-section class="sc-card-title">{{ $t(`iveo.${mode}.title`, { name: channel.name || channel.id }) }}</q-card-section>
 
       <q-card-section v-if="phase === 'intro'" class="q-pt-none q-gutter-y-md">
         <ol class="sc-steps">
@@ -51,6 +51,7 @@ import { mdiAlertCircle, mdiCheck, mdiInformationOutline } from "@quasar/extras/
 import { call } from "src/api";
 import { errorText, perform } from "src/actions";
 import { t } from "src/i18n";
+import { createSession } from "src/session";
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -71,7 +72,14 @@ function stopTimer() {
   clearInterval(timer);
   timer = null;
 }
-onBeforeUnmount(stopTimer);
+
+// A telegram cannot be called back; the session only tells whether the dialog was left meanwhile.
+const session = createSession(() => call(`iveo_${props.mode}`, { id: props.channel.id }), () => {});
+function finish() {
+  stopTimer();
+  session.leave();
+}
+onBeforeUnmount(finish);
 
 function reset() {
   stopTimer();
@@ -86,9 +94,11 @@ function fail(message) {
 
 async function start() {
   starting.value = true;
-  const ok = await perform(() => call(`iveo_${props.mode}`, { id: props.channel.id }));
+  let running = false;
+  await perform(async () => (running = await session.start()));
   starting.value = false;
-  if (!ok) return;
+  if (!running) return;
+  stopTimer();
   started = Date.now();
   phase.value = "running";
   timer = setInterval(poll, 2000);

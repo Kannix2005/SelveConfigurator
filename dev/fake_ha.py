@@ -6,8 +6,16 @@ tests and screenshots; no hardware involved.
 
     python dev/fake_ha.py            # listens on 127.0.0.1:8123
     HA_URL=http://127.0.0.1:8123 HA_TOKEN=x python run.py
+
+Input is checked against the rules of the integration, written down below
+(tests/test_fake_schemas.py compares them with the real ones). To try out trouble:
+
+    curl -d '{"device_get_ids": 5}' 127.0.0.1:8123/__delay      # seconds; "*": every service
+    curl -d '{"version": "3.4.1"}' 127.0.0.1:8123/__config      # an old integration
+    curl -d '{"none_names": true}' 127.0.0.1:8123/__config      # unnamed actuators as "None"
 """
 import asyncio
+import base64
 import inspect
 import json
 import re
@@ -35,6 +43,150 @@ class Unknown(Exception):
 
 class Failed(Exception):
     """No valid answer from the gateway: HTTP 500 like a HomeAssistantError."""
+
+
+DEVICE_TYPES = ["UNKNOWN", "SHUTTER", "BLIND", "AWNING", "SWITCH", "DIMMER", "NIGHT_LIGHT",
+                "DRAWN_LIGHT", "HEATING", "COOLING", "SWITCHDAY", "GATEWAY"]
+
+
+# --- input rules of the integration --------------------------------------------
+# The integration's voluptuous schemas, written down without Home Assistant.
+
+def _number(value):
+    return int(value)
+
+
+def _text(value):
+    if value is None or isinstance(value, (list, dict)):
+        raise ValueError("value should be a string")
+    return str(value)
+
+
+def _boolean(value):
+    if isinstance(value, str):
+        word = value.lower().strip()
+        if word in ("1", "true", "yes", "on", "enable"):
+            return True
+        if word in ("0", "false", "no", "off", "disable"):
+            return False
+    elif isinstance(value, (bool, int, float)):
+        return value != 0
+    raise ValueError("invalid boolean value")
+
+
+def _one_of(*names):
+    def check(value):
+        if value not in names:
+            raise ValueError(f"value must be one of {names}")
+        return value
+    return check
+
+
+def _actuator_ids(value):
+    if isinstance(value, str):
+        value = value.split(",") if value.strip() else []
+    elif value is None:
+        value = []
+    elif not isinstance(value, list):
+        value = [value]
+    ids = [int(part) for part in value]
+    if any(not 0 <= part <= 63 for part in ids):
+        raise ValueError("actuator ids are 0 to 63")
+    return ids
+
+
+REQUIRED = object()
+
+
+def _need(**checks):
+    return {name: (check, REQUIRED) for name, check in checks.items()}
+
+
+def _may(default, check, *names):
+    return {name: (check, default) for name in names}
+
+
+_ID = _need(id=_number)
+_LABEL = {**_ID, **_need(label=_text)}
+_SELVE_TYPE = _one_of("SERVICE", "PARAM", "DEVICE", "SENSOR", "SENSIM", "SENDER", "GROUP", "COMMAND",
+                      "EVENT", "IVEO", "COMMEO", "FIRMWARE", "UNKNOWN")
+_DEVICE_TYPE = _one_of(*DEVICE_TYPES)
+_COMMAND = _may("MANUAL", _one_of("FORCED", "MANUAL", "TIME", "GLASS"), "command")
+_DRIVE = {**_ID, **_need(type=_one_of("DEVICE", "COMMEO", "IVEO")), **_COMMAND}
+_SAVE_POS = {**_ID, **_may("DEVICE", _SELVE_TYPE, "type"), **_COMMAND}
+_STEP = {**_DRIVE, **_need(degrees=_number)}
+_IVEO_COMMAND = {**_ID, **_may("STOP", _one_of("STOP", "UP", "DOWN", "POS1", "POS2", "LEARNTELEGRAMSENT",
+                                              "TEACHTELEGRAMSENT"), "command")}
+_SENSIM_VALUES = ("wind_digital", "rain_digital", "temp_digital", "light_digital", "temp_analog",
+                  "wind_analog", "sun_1_analog", "day_light_analog", "sun_2_analog", "sun_3_analog")
+
+# Every service with fields; the others take anything. Unknown fields are ignored.
+RULES = {
+    "set_led": _may(True, _boolean, "state"),
+    "set_forward": _may(True, _boolean, "state"),
+    "set_events": _may(True, _boolean, "event_device", "event_sensor", "event_sender", "event_logging",
+                       "event_duty"),
+    "set_duty": _need(mode=_number),
+    "set_rf": _need(net_address=_number, reset_count=_number),
+    **{name: _ID for name in (
+        "device_save", "device_get_info", "device_get_values", "device_delete", "device_update_values",
+        "group_read", "group_delete", "iveo_get_type", "iveo_factory_reset", "iveo_teach", "iveo_learn",
+        "sensor_get_info", "sensor_get_values", "sensor_delete", "sensor_update_values",
+        "sender_get_info", "sender_get_values", "sender_delete", "sender_update_values",
+        "sensim_get_config", "sensim_get_values", "sensim_factory", "sensim_get_test")},
+    **{name: _LABEL for name in ("device_set_label", "iveo_set_label", "sensor_set_label",
+                                 "sender_set_label", "sensim_set_label")},
+    "device_set_function": {**_ID, **_need(function=_one_of(
+        "SELECT", "INSTALL", "SENSOR", "MANPROG", "AUTOPROG", "STOREPOSITION", "DRIVEUP", "DRIVEDOWN",
+        "KEYRELEASE", "DRIVESTOP"))},
+    "device_set_type": {**_ID, **_need(type=_DEVICE_TYPE)},
+    "device_write_manual": {**_ID, **_need(address=_number, name=_text, type=_DEVICE_TYPE)},
+    "device_set_value": {**_ID, **_need(value=_number, type=_SELVE_TYPE)},
+    "device_set_target_value": {**_ID, **_need(value=_number, type=_SELVE_TYPE)},
+    "device_set_state": {**_ID, **_need(state=_one_of("UNKOWN", "STOPPED_OFF", "UP_ON", "DOWN_ON"),
+                                        type=_SELVE_TYPE)},
+    **{name: _DRIVE for name in ("device_move_up", "device_move_down", "device_move_pos1",
+                                 "device_move_pos2", "device_move_stop")},
+    "device_move_pos": {**_DRIVE, **_may(0, _number, "position")},
+    "device_move_step_up": _STEP,
+    "device_move_step_down": _STEP,
+    "device_save_pos1": _SAVE_POS,
+    "device_save_pos2": _SAVE_POS,
+    "group_write": {**_ID, **_need(ids=_actuator_ids, name=_text)},
+    **{name: {**_ID, **_COMMAND} for name in ("group_move_up", "group_move_down", "group_stop")},
+    "iveo_set_repeater": _need(config=_one_of("NONE", "SINGLEREPEAT", "MULTIREPEAT")),
+    "iveo_set_type": {**_ID, **_need(activity=_number, type=_DEVICE_TYPE)},
+    "iveo_command_manual": _IVEO_COMMAND,
+    "iveo_command_automatic": _IVEO_COMMAND,
+    "sensor_write_manual": {**_ID, **_need(address=_number, name=_text)},
+    "sender_write_manual": {**_ID, **_need(address=_number, channel=_number, reset_count=_number, name=_text)},
+    "sensim_set_config": {**_ID, **_need(activity=_boolean)},
+    "sensim_set_values": {**_ID, **_may(0, _number, *_SENSIM_VALUES)},
+    "sensim_drive": {**_ID, **_need(command=_one_of("STOP", "DRIVEUP", "DRIVEDOWN", "POSITION_1",
+                                                    "POSITION_2"))},
+    "sensim_store": {**_ID, **_need(actor_id=_number)},
+    "sensim_delete": {**_ID, **_need(actor_id=_number)},
+    "sensim_set_test": {**_ID, **_need(test_mode=_number)},
+}
+
+
+def validate(service: str, data: dict) -> dict:
+    """The data as the integration's handler would get it; ValueError or TypeError if rejected."""
+    checked = dict(data)
+    for name, (check, default) in RULES.get(service, {}).items():
+        if name in data:
+            checked[name] = check(data[name])
+        elif default is REQUIRED:
+            raise ValueError(f"{name} is required")
+        else:
+            checked[name] = default
+    return checked
+
+
+def _mask(ids) -> str:
+    """The member bitmask of a group as the gateway sends it."""
+    bits = sum(1 << i for i in ids)
+    return base64.b64encode(bits.to_bytes(8, "little")).decode()
 
 
 def _label(text) -> str:
@@ -89,6 +241,9 @@ class Gateway:
         self.fail = {}             # service -> "refused" | "failed" | "invalid"
         self.calls = []            # (service, data) of every call, for tests
         self.listeners = set()     # websocket connections subscribed to events
+        self.delay = {}            # service (or "*") -> seconds before the answer
+        self.version = "3.4.2"     # of the integration; None: cannot be asked
+        self.none_names = False    # True: unnamed actuators are "None", as before library 2.6.1
 
     # --- helpers ---------------------------------------------------------------
     def _get(self, table, data, what):
@@ -108,6 +263,10 @@ class Gateway:
 
     def _free(self, table, limit):
         return next(i for i in range(limit) if i not in table)
+
+    def _old(self):
+        """Integration before 3.4.2: group_write wants a string, group_read has no ids."""
+        return self.version is not None and tuple(map(int, self.version.split("."))) < (3, 4, 2)
 
     def _elapsed(self, name):
         return time.monotonic() - self.started[name] if name in self.started else None
@@ -162,7 +321,10 @@ class Gateway:
             case "device_get_ids": return {"state": sorted(self.devices)}
             case "device_get_info":
                 device = self._get(self.devices, d, service)
-                return {k: device[k] for k in ("name", "rfAddress", "deviceType", "state")}
+                info = {k: device[k] for k in ("name", "rfAddress", "deviceType", "state")}
+                if self.none_names and not info["name"]:
+                    info["name"] = "None"
+                return info
             case "device_get_values":
                 device = self._get(self.devices, d, service)
                 self._settle(device)
@@ -195,7 +357,7 @@ class Gateway:
                 if not found:
                     for _ in range(2):
                         new = self._free(self.devices, 64)
-                        self.devices[new] = {"name": f"Aktor {new}", "rfAddress": str(500100 + new),
+                        self.devices[new] = {"name": "", "rfAddress": str(500100 + new),
                                              "deviceType": 1, "state": 2, "values": dict(VALUES)}
                         found.append(new)
                 return {"foundIds": found, "noNewDevices": len(found), "scanState": 3}
@@ -223,11 +385,10 @@ class Gateway:
             case "group_get_ids": return {"ids": sorted(self.groups)}
             case "group_read":
                 group = self._get(self.groups, d, service)
-                return {"id": int(d["id"]), "mask": "", "ids": group["ids"], "name": group["name"]}
+                answer = {"id": int(d["id"]), "mask": _mask(group["ids"]), "name": group["name"]}
+                return answer if self._old() else {**answer, "ids": group["ids"]}
             case "group_write":
                 ids = d["ids"]
-                if isinstance(ids, str):
-                    ids = [int(x) for x in ids.split(",") if x.strip()]
                 self.groups[int(d["id"])] = {"name": _label(d["name"]), "ids": sorted(set(ids))}
                 return ok
             case "group_delete": self._get(self.groups, d, service); del self.groups[int(d["id"])]; return ok
@@ -364,10 +525,6 @@ class Gateway:
                 "wind_analog", "sun_1_analog", "day_light_analog", "sun_2_analog", "sun_3_analog")
 
 
-DEVICE_TYPES = ["UNKNOWN", "SHUTTER", "BLIND", "AWNING", "SWITCH", "DIMMER", "NIGHT_LIGHT",
-                "DRAWN_LIGHT", "HEATING", "COOLING", "SWITCHDAY", "GATEWAY"]
-
-
 def create_app(gateway: Gateway | None = None, token: str | None = None) -> web.Application:
     app = web.Application()
     gw = gateway or Gateway()
@@ -380,6 +537,7 @@ def create_app(gateway: Gateway | None = None, token: str | None = None) -> web.
         gw.calls.append((name, data))
         if name == "update_all_devices" and "return_response" in request.query:
             return web.json_response({"message": "Service does not support responses."}, status=400)
+        await asyncio.sleep(gw.delay.get(name, gw.delay.get("*", 0)))
         try:
             forced = gw.fail.get(name)
             if forced == "invalid":
@@ -388,7 +546,13 @@ def create_app(gateway: Gateway | None = None, token: str | None = None) -> web.
                 raise Unknown(name)
             if forced == "failed":
                 raise Failed(f"No valid answer from the Selve gateway ({name})")
-            result = {"state": False} if forced == "refused" else gw.handle(name, data)
+            if name == "group_write" and gw._old() and not isinstance(data.get("ids"), str):
+                raise Unknown(name)  # the schema of 3.4.0 / 3.4.1
+            try:
+                checked = validate(name, data)
+            except (ValueError, TypeError) as err:
+                raise Unknown(name) from err  # Home Assistant gives no reason
+            result = {"state": False} if forced == "refused" else gw.handle(name, checked)
         except Unknown:
             return web.Response(text="400: Bad Request", status=400)
         except Invalid as err:
@@ -409,6 +573,11 @@ def create_app(gateway: Gateway | None = None, token: str | None = None) -> web.
             payload = json.loads(msg.data)
             if payload.get("type") == "auth":
                 await ws.send_json({"type": "auth_ok"})
+            elif payload.get("type") == "manifest/get":
+                known = gw.version is not None and payload.get("integration") == "selve"
+                await ws.send_json({"id": payload["id"], "type": "result", "success": known,
+                                    **({"result": {"domain": "selve", "version": gw.version}} if known else
+                                       {"error": {"code": "not_found", "message": "Integration not found"}})})
             elif payload.get("type") == "subscribe_events":
                 gw.listeners.add(ws)
                 await ws.send_json({"id": payload["id"], "type": "result", "success": True})
@@ -427,6 +596,16 @@ def create_app(gateway: Gateway | None = None, token: str | None = None) -> web.
                 gw.fail[name] = how
         return web.json_response(gw.fail)
 
+    async def delay(request: web.Request) -> web.Response:
+        gw.delay = {name: seconds for name, seconds in (await request.json()).items() if seconds}
+        return web.json_response(gw.delay)
+
+    async def config(request: web.Request) -> web.Response:
+        for name, value in (await request.json()).items():
+            if name in ("version", "none_names"):
+                setattr(gw, name, value)
+        return web.json_response({"version": gw.version, "none_names": gw.none_names})
+
     async def close_listeners(_app: web.Application) -> None:
         for ws in list(gw.listeners):  # otherwise stopping waits for the clients to hang up
             await ws.close()
@@ -438,6 +617,8 @@ def create_app(gateway: Gateway | None = None, token: str | None = None) -> web.
     app.router.add_get("/api/services", services)
     app.router.add_post("/api/services/selve/{service}", service)
     app.router.add_get("/api/websocket", websocket)
+    app.router.add_post("/__delay", delay)
+    app.router.add_post("/__config", config)
     app.router.add_post("/__emit", emit)   # {"kind": "sender_event", ...}
     app.router.add_post("/__fail", fail)   # {"device_set_label": "refused"}
     return app

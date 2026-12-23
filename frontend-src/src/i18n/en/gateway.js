@@ -55,14 +55,15 @@ export default {
   "gateway.rereadOk": "All actuators are being queried. The values show up in Home Assistant as they arrive.",
   "gateway.restart": "Restart gateway",
   "gateway.restartTitle": "Restart the gateway?",
-  "gateway.restartText": "The gateway reboots and is unreachable for a moment. Paired devices and settings are kept.",
+  "gateway.restartText": "The gateway reboots and is unreachable for a moment. Taught-in devices and settings are kept.",
   "gateway.restartOk": "The gateway is restarting.",
 
   "gateway.factory": "Reset to factory state",
   "gateway.factoryTitle": "Reset the gateway to factory state?",
-  "gateway.factoryText": "The gateway deletes all user settings and all paired senders, actuators and other stored data.",
+  "gateway.factoryText": "The gateway deletes all user settings and all taught-in senders, actuators and other stored data.",
   "gateway.factoryWarning": "This cannot be undone. Save what you need first (for example the values under “Radio network”).",
   "gateway.factoryOk": "The gateway was reset to factory state.",
+  "gateway.factoryHa": "Home Assistant still shows the old entries. Reload the integration “Selve NG”; from 3.5.0 on they can be removed under Devices.",
 
   "gateway.setDuty": "Set sending block (undocumented)",
   "gateway.setDutyText": "Selve does not document this function. It decides whether the gateway blocks sending at 100 % radio load.",

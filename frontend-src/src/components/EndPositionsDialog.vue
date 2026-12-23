@@ -1,7 +1,7 @@
 <template>
   <q-dialog :model-value="true" persistent>
     <q-card>
-      <q-card-section class="sc-card-title">{{ $t("limits.title", { name: device.name }) }}</q-card-section>
+      <q-card-section class="sc-card-title">{{ $t("limits.title", { name: device.name || $t("devices.unnamed", { id: device.id }) }) }}</q-card-section>
 
       <!-- 1: warning -->
       <q-card-section v-if="phase === 'warn'" class="q-pt-none q-gutter-y-md">

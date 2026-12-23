@@ -37,6 +37,8 @@ export default {
   "common.renamed": "Renamed to “{name}”.",
   "common.deleted": "Deleted.",
   "common.unreadable": "Could not be read",
+  "common.notCurrent": "Possible once the list has been read. If it was not, use “Refresh”.",
+  "common.haChanged": "Home Assistant: new entries appear by themselves from integration 3.5.0 on, with older ones after reloading the integration. Deleted ones can be removed under Devices from 3.5.0 on. Names follow after a reload.",
   "common.confirmPhrase": "Type “{phrase}” to confirm",
   "common.secondsLeft": "{seconds} s left",
   "common.language": "Language",
@@ -89,7 +91,7 @@ export default {
   "flag.rainAlarm": "Rain alarm",
   "flag.freezingAlarm": "Frost alarm",
   "flag.lostSensor": "Sensor lost",
-  "flag.gatewayNotLearned": "Gateway no longer paired",
+  "flag.gatewayNotLearned": "Gateway no longer taught in",
 
   "dayMode.UNKNOWN": "Unknown",
   "dayMode.NIGHT": "Night",

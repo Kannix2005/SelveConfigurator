@@ -36,7 +36,7 @@
 <script setup>
 // Enters an actuator, sensor or sender by its radio address ("writeManual"),
 // which the specification provides for restoring a backup.
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { mdiInformationOutline } from "@quasar/extras/mdi-v6";
 import { call } from "src/api";
 import { perform } from "src/actions";
@@ -63,6 +63,11 @@ const channel = ref(0);
 const resetCount = ref(0);
 const busy = ref(false);
 
+// A slot taken while the dialog is open is given up.
+watch(free, (now) => {
+  if (now.length && !now.includes(id.value)) id.value = now[0];
+});
+
 function reset() {
   id.value = free.value.length ? free.value[0] : null;
   address.value = "";
@@ -75,7 +80,7 @@ function reset() {
 const inRange = (value, max) => Number.isInteger(value) && value >= 0 && value <= max;
 const addressNumber = computed(() => parseAddress(address.value, range.value[0], range.value[1]));
 const valid = computed(() =>
-  id.value !== null && addressNumber.value !== null && !labelError(name.value) &&
+  free.value.includes(id.value) && addressNumber.value !== null && !labelError(name.value) &&
   (props.kind !== "sender" || (inRange(channel.value, 63) && inRange(resetCount.value, 255))));
 
 async function save() {

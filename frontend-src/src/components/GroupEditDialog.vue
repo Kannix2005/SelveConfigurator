@@ -30,7 +30,7 @@
 
 <script setup>
 // Creates a group or changes its name and members (specification 8.2). Members are commeo actuators only.
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { call } from "src/api";
 import { perform } from "src/actions";
 import { t } from "src/i18n";
@@ -50,6 +50,11 @@ const id = ref(null);
 const name = ref("");
 const members = ref([]);
 const busy = ref(false);
+
+// A slot taken while the dialog is open is given up.
+watch(free, (now) => {
+  if (now.length && !now.includes(id.value)) id.value = now[0];
+});
 
 // Members that no longer exist as actuator stay listed so they can be removed.
 const rows = computed(() => {
@@ -72,7 +77,7 @@ function reset() {
 }
 
 // The specification does not forbid an empty group, but it would do nothing.
-const valid = computed(() => (props.group || id.value !== null) && !labelError(name.value) && members.value.length > 0);
+const valid = computed(() => (props.group || free.value.includes(id.value)) && !labelError(name.value) && members.value.length > 0);
 
 async function save() {
   busy.value = true;

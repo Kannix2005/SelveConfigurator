@@ -1,6 +1,6 @@
 {
   "name": "selve-configurator",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Web configurator for the Selve USB-RF gateway (Home Assistant add-on)",
   "productName": "Selve Configurator",
   "author": "Kannix2005 <stefan.altheimer@googlemail.com>",

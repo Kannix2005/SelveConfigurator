@@ -32,8 +32,16 @@ foreign websites from reaching the gateway through your browser.
 | **Gateway** | State, radio load, LED, events, radio network data, restart |
 | **Log** | What the add-on asked for, what the gateway answered, and the events it reported |
 
-After you added, renamed or removed something, reload the integration (**Settings → Devices & services →
-Selve NG → ⋮ → Reload**) so that Home Assistant's entities follow.
+Home Assistant's entities follow like this:
+
+- **New** actuators, groups and IVEO channels appear by themselves from integration 3.5.0 on; with older
+  versions reload the integration (**Settings → Devices & services → Selve NG → ⋮ → Reload**).
+- **Deleted** ones can be removed in Home Assistant under *Devices* from 3.5.0 on.
+- **New names** follow after a reload of the integration.
+- **Senders**: from 3.5.0 on each sender is a device with an event entity that shows its key presses; a
+  taught-in or entered one appears by itself, a deleted one can be removed under *Devices*. Before 3.5.0
+  key presses only arrive as the event `selve_event` (type `sender_event`).
+- **Sensors and the sensor simulation** have no entities.
 
 ## For professionals
 
@@ -52,7 +60,7 @@ There is no firmware update in the add-on.
 ## Problems
 
 - **"The integration Selve NG is missing or too old"**: install or update the integration and check that it
-  is connected to the gateway.
+  is connected to the gateway. Versions before 3.4.2 cannot save groups.
 - **"No valid answer from the gateway"**: the gateway did not answer in time. Check on the *Gateway* page
   whether it is ready and whether the radio load is blocked.
 - The *Log* page shows every call with its answer; include it when you report a problem at

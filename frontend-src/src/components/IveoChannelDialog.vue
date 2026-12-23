@@ -37,7 +37,7 @@
 <script setup>
 // Sets up a new IVEO channel (specification 11.1: activate it with setConfig, name it,
 // then teach it into the actuator) or changes type and activity of an existing one (11.5).
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { call } from "src/api";
 import { perform } from "src/actions";
 import { t } from "src/i18n";
@@ -53,14 +53,22 @@ const props = defineProps({
 // "created" carries the new channel so the page can go on with pairing.
 const emit = defineEmits(["update:modelValue", "changed", "created"]);
 
-const free = computed(() => freeIds(props.usedIds, LIMITS.iveo));
+// Set up by this dialog but not named yet: its own channel, which may be saved again.
+const created = ref(null);
+const free = computed(() => (created.value === null ? freeIds(props.usedIds, LIMITS.iveo) : [created.value]));
 const id = ref(null);
 const name = ref("");
 const type = ref("SHUTTER");
 const active = ref(true);
 const busy = ref(false);
 
+// A channel taken while the dialog is open is given up.
+watch(free, (now) => {
+  if (now.length && !now.includes(id.value)) id.value = now[0];
+});
+
 function reset() {
+  created.value = null;
   id.value = free.value.length ? free.value[0] : null;
   name.value = "";
   type.value = props.channel ? props.channel.type.value : "SHUTTER";
@@ -70,13 +78,14 @@ function reset() {
 // Type 0 ("none") can be read and kept, but not newly chosen.
 const options = computed(() =>
   props.channel && props.channel.typeId === 0 ? [{ label: t("type.UNKNOWN"), value: "UNKNOWN" }, ...typeOptions()] : typeOptions());
-const valid = computed(() => (props.channel ? true : id.value !== null && !labelError(name.value)));
+const valid = computed(() => (props.channel ? true : free.value.includes(id.value) && !labelError(name.value)));
 
 async function save() {
   busy.value = true;
   const channelId = props.channel ? props.channel.id : id.value;
   const data = { id: channelId, activity: props.channel && !active.value ? 0 : 1, type: type.value };
   let ok = await perform(() => call("iveo_set_type", data), props.channel ? t("common.saved") : "");
+  if (ok && !props.channel) created.value = channelId;
   if (ok) emit("changed");
   if (ok && !props.channel) {
     const label = name.value.trim();

@@ -7,6 +7,7 @@
     :ready="devices !== null"
     :empty="devices && !devices.length ? $t('devices.empty') : ''"
     :empty-icon="mdiWindowShutter"
+    :note="changed ? $t('common.haChanged') : ''"
     @refresh="reload()"
   >
     <template #actions>
@@ -49,7 +50,7 @@
     <q-dialog v-model="controlOpen">
       <q-card v-if="shown">
         <q-card-section class="row items-center no-wrap">
-          <div class="col sc-card-title ellipsis">{{ shown.name }}</div>
+          <div class="col sc-card-title ellipsis">{{ shown.name || $t("devices.unnamed", { id: shown.id }) }}</div>
           <q-btn flat round dense :icon="mdiClose" :aria-label="$t('common.close')" @click="controlOpen = false" />
         </q-card-section>
 
@@ -115,13 +116,13 @@
       </q-card>
     </q-dialog>
 
-    <scan-dialog v-model="scanning" @changed="reload(true)" />
+    <scan-dialog v-model="scanning" @changed="reload(true)" @saved="changed = true" />
     <end-positions-dialog v-if="adjusting" :device="adjusting" @close="closeEndPositions" />
     <manual-entry-dialog
       v-model="adding"
       kind="device"
-      :used-ids="(devices || []).map((device) => device.id)"
-      @saved="reload(true)"
+      :used-ids="current ? devices.map((device) => device.id) : null"
+      @saved="refresh"
     />
   </page-frame>
 </template>
@@ -136,7 +137,7 @@ import { call } from "src/api";
 import { askChoice, askName, confirm, perform, useLoader } from "src/actions";
 import { loadDevice, loadDevices } from "src/data";
 import { t } from "src/i18n";
-import { displayPercent, hexAddress } from "src/selve";
+import { displayPercent, hexAddress, keepReadable } from "src/selve";
 import { positionText, typeIcon, typeOptions } from "components/DevicesShared";
 import DriveButtons from "components/DriveButtons.vue";
 import EndPositionsDialog from "components/EndPositionsDialog.vue";
@@ -146,7 +147,13 @@ import ManualEntryDialog from "components/ManualEntryDialog.vue";
 import PageFrame from "components/PageFrame.vue";
 import ScanDialog from "components/ScanDialog.vue";
 
-const { data: devices, loading, error, reload } = useLoader(loadDevices);
+const { data: devices, loading, error, current, reload } = useLoader(loadDevices);
+
+const changed = ref(false); // Home Assistant has to follow
+function refresh() {
+  changed.value = true;
+  reload(true);
+}
 
 const COMMEO = "COMMEO"; // these are the gateway's commeo actuators; IVEO has its own page
 const moving = (device) => device.movement === "UP" || device.movement === "DOWN";
@@ -178,9 +185,10 @@ function watch(id) {
     reading = true;
     ticks += 1;
     try {
-      const fresh = await loadDevice(id);
+      const read = await loadDevice(id);
       const index = devices.value.findIndex((device) => device.id === id);
       if (index < 0) return unwatch(id);
+      const fresh = keepReadable(devices.value[index], read); // one failed read is no reason to blank the card
       devices.value[index] = fresh;
       if (shown.value && shown.value.id === id) shown.value = fresh;
       if ((ticks >= 3 && !moving(fresh)) || ticks >= 60) unwatch(id);
@@ -221,7 +229,7 @@ const adjusting = ref(null);
 
 const pageMenu = computed(() => [
   { header: t("common.expert") },
-  { label: t("devices.addManually"), icon: mdiPlus, action: () => (adding.value = true) },
+  { label: t("devices.addManually"), icon: mdiPlus, disable: !current.value, action: () => (adding.value = true) },
 ]);
 
 const menuOf = (device) => [
@@ -239,6 +247,7 @@ const menuOf = (device) => [
   { label: t("common.delete"), icon: mdiDeleteOutline, danger: true, action: () => remove(device) },
 ];
 
+const label = (device) => device.name || t("devices.unnamed", { id: device.id });
 const setFunction = (device, name, success) =>
   perform(() => call("device_set_function", { id: device.id, function: name }), success);
 
@@ -247,6 +256,7 @@ async function rename(device) {
   if (name === null || name === device.name) return;
   if (await perform(() => call("device_set_label", { id: device.id, label: name }), t("common.renamed", { name }))) {
     device.name = name;
+    changed.value = true;
   }
 }
 
@@ -264,19 +274,19 @@ async function changeType(device) {
 async function savePosition(device, number) {
   const ok = await confirm({
     title: t(`devices.savePos${number}`),
-    message: t(`devices.savePos${number}Text`, { name: device.name }),
+    message: t(`devices.savePos${number}Text`, { name: label(device) }),
     ok: t("common.save"),
   });
-  if (ok) await perform(() => call(`device_save_pos${number}`, { id: device.id, type: COMMEO }), t("common.saved"));
+  if (ok) await perform(() => call(`device_save_pos${number}`, { id: device.id, type: COMMEO }), t("common.sent"));
 }
 
 async function installMode(device) {
-  const ok = await confirm({ title: t("devices.installMode"), message: t("devices.installModeText", { name: device.name }), ok: t("common.start") });
+  const ok = await confirm({ title: t("devices.installMode"), message: t("devices.installModeText", { name: label(device) }), ok: t("common.start") });
   if (ok) await setFunction(device, "INSTALL", t("common.sent"));
 }
 
 async function sensorMode(device) {
-  const ok = await confirm({ title: t("devices.sensorMode"), message: t("devices.sensorModeText", { name: device.name }), ok: t("common.start") });
+  const ok = await confirm({ title: t("devices.sensorMode"), message: t("devices.sensorModeText", { name: label(device) }), ok: t("common.start") });
   if (ok) await setFunction(device, "SENSOR", t("common.sent"));
 }
 
@@ -287,7 +297,7 @@ async function remove(device) {
     ok: t("common.delete"),
     danger: true,
   });
-  if (ok && (await perform(() => call("device_delete", { id: device.id }), t("common.deleted")))) reload(true);
+  if (ok && (await perform(() => call("device_delete", { id: device.id }), t("common.deleted")))) refresh();
 }
 
 function closeEndPositions() {

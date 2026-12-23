@@ -40,7 +40,7 @@
         </div>
         <div v-else class="sc-note">
           <q-icon :name="mdiCheck" size="20px" />
-          <div>{{ $t(`${prefix}.teach.done`, { id: foundId, name: foundName }) }}</div>
+          <div>{{ $t(`${prefix}.teach.done`, { id: foundId, name: foundName || $t(`${prefix}.unnamed`, { id: foundId }) }) }}</div>
         </div>
       </q-card-section>
 
@@ -67,7 +67,8 @@ import { mdiAlertCircle, mdiCheck, mdiInformationOutline } from "@quasar/extras/
 import { call } from "src/api";
 import { askName, errorText, perform } from "src/actions";
 import { t } from "src/i18n";
-import { nameOf } from "src/selve";
+import { cleanName, nameOf } from "src/selve";
+import { createSession } from "src/session";
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -88,7 +89,10 @@ let timer = null;
 let started = 0;
 let misses = 0;
 let seenRun = false;
-let touched = false; // the gateway is (or may be) in teach-in mode
+const session = createSession(
+  () => call(`${props.kind}_teach_start`),
+  () => call(`${props.kind}_teach_stop`).catch(() => {}),
+);
 
 function stopTimer() {
   clearInterval(timer);
@@ -98,7 +102,6 @@ function stopTimer() {
 function reset() {
   stopTimer();
   phase.value = "intro";
-  touched = false;
 }
 
 function fail(message) {
@@ -109,10 +112,10 @@ function fail(message) {
 
 async function start() {
   starting.value = true;
-  const ok = await perform(() => call(`${props.kind}_teach_start`));
+  let running = false;
+  await perform(async () => (running = await session.start()));
   starting.value = false;
-  if (!ok) return;
-  touched = true;
+  if (!running) return;
   started = Date.now();
   misses = 0;
   seenRun = false;
@@ -154,18 +157,18 @@ async function poll() {
   // Idle right after the start is the gateway not having switched yet, not a result.
   else if (state === "END_SUCCESS" || (state === "IDLE" && (seenRun || seconds > 10)) || seconds > WINDOW + 30) {
     stopTimer();
-    touched = false;
+    session.ended();
     phase.value = "ended";
   }
 }
 
 async function succeed(id, name) {
   stopTimer();
-  touched = false; // the gateway ends the teach-in itself
+  session.ended(); // the gateway ends the teach-in itself
   foundId.value = id;
-  foundName.value = name || "";
+  foundName.value = cleanName(name);
   try {
-    foundName.value = (await call(`${props.kind}_get_info`, { id })).name || foundName.value;
+    foundName.value = cleanName((await call(`${props.kind}_get_info`, { id })).name) || foundName.value;
   } catch {
     // the name is only a nicety here
   }
@@ -187,9 +190,7 @@ const close = () => emit("update:modelValue", false);
 // Leaving the dialog while the gateway still waits switches the teach-in off.
 function finish() {
   stopTimer();
-  if (!touched) return;
-  touched = false;
-  call(`${props.kind}_teach_stop`).catch(() => {});
+  session.leave();
 }
 onBeforeUnmount(finish);
 </script>

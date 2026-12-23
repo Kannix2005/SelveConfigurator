@@ -73,7 +73,7 @@ import {
 import { clearLog, getLog } from "src/api";
 import { errorText, useInterval } from "src/actions";
 import { has, t } from "src/i18n";
-import { isRead } from "src/selve";
+import { showLogEntry } from "src/selve";
 import PageFrame from "components/PageFrame.vue";
 
 const MAX = 500;
@@ -128,13 +128,7 @@ async function clear() {
   }
 }
 
-const shown = computed(() =>
-  entries.value.filter((entry) => {
-    if (!showReads.value && entry.kind === "call" && isRead(entry.name)) return false;
-    if (filter.value === "error") return !entry.ok;
-    return filter.value === "all" || entry.kind === filter.value;
-  }),
-);
+const shown = computed(() => entries.value.filter((entry) => showLogEntry(entry, filter.value, showReads.value)));
 
 const iconOf = (entry) => (!entry.ok ? mdiAlertCircle : entry.kind === "event" ? mdiBroadcast : mdiCallMade);
 const titleOf = (entry) => (entry.kind === "event" && has(`log.event.${entry.name}`) ? t(`log.event.${entry.name}`) : entry.name);

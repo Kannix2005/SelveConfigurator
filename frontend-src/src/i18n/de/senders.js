@@ -1,5 +1,6 @@
 export default {
-  "senders.subtitle": "Handsender und Wandtaster, die im Gateway eingelernt sind, damit Home Assistant auf ihre Tastendrücke reagieren kann.",
+  "senders.subtitle": "Handsender und Wandtaster, die im Gateway eingelernt sind, damit Home Assistant auf ihre Tastendrücke reagieren kann. Ab Integration 3.5.0 erscheinen die Tastendrücke dort in einer Ereignis-Entität je Sender, davor nur als Ereignis „selve_event“.",
+  "senders.haChanged": "Home Assistant: Ab Integration 3.5.0 erscheint ein eingelernter oder eingetragener Sender von selbst als Gerät mit Ereignis-Entität; ein gelöschter lässt sich unter „Geräte“ entfernen. Vor 3.5.0 gibt es einen Sender dort nur als Ereignis „selve_event“ (type sender_event).",
   "senders.empty": "Im Gateway ist noch kein Sender eingelernt. Mit „Sender einlernen“ fügst du einen hinzu.",
   "senders.unnamed": "Sender {id}",
   "senders.teach": "Sender einlernen",

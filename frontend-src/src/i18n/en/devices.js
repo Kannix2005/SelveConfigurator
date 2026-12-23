@@ -1,6 +1,6 @@
 export default {
-  "devices.subtitle": "commeo drives and switch actuators paired with the gateway.",
-  "devices.empty": "No commeo actuator is paired with the gateway yet. Use “Search for new actuators” to add some.",
+  "devices.subtitle": "commeo drives and switch actuators taught into the gateway.",
+  "devices.empty": "No commeo actuator is taught into the gateway yet. Use “Search for new actuators” to add some.",
   "devices.unnamed": "Actuator {id}",
   "devices.scan": "Search for new actuators",
   "devices.control": "Control",
@@ -31,7 +31,7 @@ export default {
   "devices.installMode": "Start installation mode",
   "devices.installModeText": "“{name}” restarts its installation mode. Other commeo senders can then find it without disconnecting it from the mains.",
   "devices.sensorMode": "Start sensor teach mode",
-  "devices.sensorModeText": "“{name}” switches to sensor teach mode so that a sensor can be paired with the actuator.",
+  "devices.sensorModeText": "“{name}” switches to sensor teach mode so that a sensor can be taught into the actuator.",
   "devices.deleteTitle": "Delete “{name}”?",
   "devices.deleteText": "The actuator is deleted from the gateway and can no longer be operated through it. Delete it while it is within radio range if you can, so the gateway can disconnect it cleanly. To use it again it has to be searched for and saved anew.",
 
@@ -50,9 +50,9 @@ export default {
   "position.switch.slider": "Value",
 
   "scan.title": "Search for new actuators",
-  "scan.step1": "Put the new actuators into installation mode: with a hand-held sender that is already paired, or by briefly disconnecting them from the mains. They can then be found for 4 minutes.",
+  "scan.step1": "Put the new actuators into installation mode: with a hand-held sender that is already taught in, or by briefly disconnecting them from the mains. They can then be found for 4 minutes.",
   "scan.step2": "Start the search. The gateway searches and then checks the radio link to every actuator it found.",
-  "scan.step3": "Save the actuators you want to use. Only that pairs them permanently with the gateway.",
+  "scan.step3": "Save the actuators you want to use. Only that teaches them into the gateway permanently.",
   "scan.note": "A new search discards the result of the previous one. Actuators that are already saved are kept.",
   "scan.start": "Start search",
   "scan.stop": "Cancel search",
@@ -100,7 +100,7 @@ export default {
   "limits.abortText": "The old end positions have already been deleted. Set new end positions before the drive is used normally again.",
 
   "manual.device.title": "Enter an actuator manually",
-  "manual.device.hint": "Meant for restoring a backup. The actuator has to be within radio range because the gateway pairs with it, and its radio address must not exist in the gateway yet.",
+  "manual.device.hint": "Meant for restoring a backup. The actuator has to be within radio range because it is taught into the gateway over radio, and its radio address must not exist in the gateway yet.",
   "manual.sensor.title": "Enter a sensor manually",
   "manual.sensor.hint": "Meant for restoring a backup. The radio address must not exist in the gateway yet.",
   "manual.sender.title": "Enter a sender manually",

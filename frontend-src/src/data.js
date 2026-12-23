@@ -1,7 +1,7 @@
 // Reads the gateway's tables through the integration and gives the pages
 // plain objects with the protocol's numbers already named.
 import { batch, call } from "./api";
-import { DEVICE_FLAGS, deviceType, gatewayState, maskToIds, nameOf } from "./selve";
+import { DEVICE_FLAGS, cleanName, deviceType, firstFailure, gatewayState, maskToIds, nameOf } from "./selve";
 
 const result = (answer) => (answer && answer.ok ? answer.result : null);
 
@@ -12,7 +12,7 @@ const perId = (ids, ...services) =>
 export function toDevice(id, info, values) {
   return {
     id,
-    name: info ? info.name : "",
+    name: cleanName(info && info.name),
     address: info ? info.rfAddress : null,
     typeId: info ? info.deviceType : 0,
     type: deviceType(info ? info.deviceType : 0),
@@ -45,7 +45,7 @@ export async function loadIveo() {
     const row = result(rows[i]);
     return {
       id,
-      name: row ? row.name : "",
+      name: cleanName(row && row.name),
       active: row ? Boolean(row.activity) : false,
       typeId: row ? row.device_type : 0,
       type: deviceType(row ? row.device_type : 0),
@@ -61,7 +61,7 @@ export async function loadGroups() {
     const row = result(rows[i]);
     return {
       id,
-      name: row ? row.name : "",
+      name: cleanName(row && row.name),
       // Integration 3.4.2 decodes the mask itself.
       ids: row ? row.ids || maskToIds(row.mask) : [],
       missing: !row,
@@ -77,7 +77,7 @@ export async function loadSensors() {
     const values = result(rows[2 * i + 1]);
     return {
       id,
-      name: info ? info.name : "",
+      name: cleanName(info && info.name),
       address: info ? info.rf_address : null,
       values: values || {},
       state: nameOf("sensorState", values ? values.sensor_state : 0),
@@ -94,7 +94,7 @@ export async function loadSenders() {
     const values = result(rows[2 * i + 1]);
     return {
       id,
-      name: info ? info.name : "",
+      name: cleanName(info && info.name),
       address: info ? info.rf_address : null,
       channel: info ? info.rf_channel : null,
       resetCount: info ? info.rf_reset_count : null,
@@ -112,7 +112,7 @@ export async function loadSenSims() {
     const test = result(rows[3 * i + 2]);
     return {
       id,
-      name: config ? config.name : "",
+      name: cleanName(config && config.name),
       active: config ? Boolean(config.activity) : false,
       values: result(rows[3 * i + 1]) || {},
       testMode: test ? Boolean(test.test_mode) : false,
@@ -141,5 +141,6 @@ export async function loadGateway() {
     rf,
     repeater: repeater ? repeater.repeater_state : null,
     failed: GATEWAY_READS.filter((_, i) => !rows[i] || !rows[i].ok),
+    reason: firstFailure(rows),
   };
 }
